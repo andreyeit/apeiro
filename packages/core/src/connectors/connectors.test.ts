@@ -42,10 +42,10 @@ const connector = (patch: Partial<ConnectorElement> = {}): ConnectorElement => (
 
 const isOrthogonal = (points: { x: number; y: number }[]) =>
   points.every(
-    (point, i) =>
-      i === 0 ||
-      Math.abs(point.x - points[i - 1]!.x) < 1e-6 ||
-      Math.abs(point.y - points[i - 1]!.y) < 1e-6,
+    (point, index) =>
+      index === 0 ||
+      Math.abs(point.x - points[index - 1]!.x) < 1e-6 ||
+      Math.abs(point.y - points[index - 1]!.y) < 1e-6,
   );
 
 describe('resolveConnector', () => {
@@ -171,8 +171,11 @@ describe('rounding and routing', () => {
     expect(path[0]).toEqual({ x: 0, y: 0 });
     expect(path[path.length - 1]).toEqual({ x: 200, y: 0 });
     expect(isOrthogonal(path)).toBe(true);
-    for (let i = 0; i + 1 < path.length; i++) {
-      const middle = { x: (path[i]!.x + path[i + 1]!.x) / 2, y: (path[i]!.y + path[i + 1]!.y) / 2 };
+    for (let index = 0; index + 1 < path.length; index++) {
+      const middle = {
+        x: (path[index]!.x + path[index + 1]!.x) / 2,
+        y: (path[index]!.y + path[index + 1]!.y) / 2,
+      };
       const inside = middle.x > 40 && middle.x < 160 && middle.y > -60 && middle.y < 60;
       expect(inside).toBe(false);
     }

@@ -113,7 +113,7 @@ describe('declarative elements', () => {
   test('a changed id or kind replaces the owned element without leaking the old one', async () => {
     await render(<Rect id="a" />);
     await render(<Rect id="b" />);
-    expect([...board.scene.all()].map((e) => e.id)).toEqual(['b']);
+    expect([...board.scene.all()].map((element) => element.id)).toEqual(['b']);
     await render(<Ellipse id="b" />);
     expect(board.scene.size).toBe(1);
     expect(board.scene.get('b')?.type).toBe('ellipse');
@@ -183,9 +183,9 @@ describe('declarative elements', () => {
       </>,
     );
     expect(board.scene.size).toBe(5);
-    const text = [...board.scene.all()].find((e) => e.type === 'text') as ShapeElement;
+    const text = [...board.scene.all()].find((element) => element.type === 'text') as ShapeElement;
     expect(text.text).toMatchObject({ sizing: 'fixed', runs: [{ text: 'Hello\nReact' }] });
-    expect([...board.scene.all()].find((e) => e.type === 'rect')).toMatchObject({
+    expect([...board.scene.all()].find((element) => element.type === 'rect')).toMatchObject({
       fill: 0x112233ff,
     });
     await render(<Element element={{ ...line, strokeWidth: 5 }} />);

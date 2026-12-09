@@ -1,4 +1,5 @@
 import {
+  newElementId,
   newId,
   isConnector,
   isShape,
@@ -48,10 +49,7 @@ export function normalizeDraft(scene: Scene, draft: BoardDraft): NormalizedDraft
   const ids = new Map<string, string>();
   const taken = new Set<string>();
   for (const element of draft.add ?? []) {
-    const id =
-      scene.has(element.id) || taken.has(element.id)
-        ? newId(isConnector(element) ? 'c' : 's')
-        : element.id;
+    const id = scene.has(element.id) || taken.has(element.id) ? newElementId(element) : element.id;
     taken.add(id);
     if (!ids.has(element.id)) ids.set(element.id, id);
   }

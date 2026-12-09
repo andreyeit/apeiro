@@ -1,16 +1,19 @@
 import {
-  FONT_FAMILIES,
   GRID_MIN_PX,
   gridStep,
   boxIntersects,
   isConnector,
   isMedia,
+  isShape,
+  textVariants,
   unpackColor,
   type BoardElement,
   type Camera,
+  type FontVariant,
   type Scene,
   type SceneChanges,
   type ShapeElement,
+  type TextBlock,
   type TextLayout,
 } from '@apeiro/core';
 import type { BackendFactory, BackendKind, GridLevel, RenderBackend } from './backend';
@@ -27,15 +30,16 @@ import {
   createBitmapRasterizer,
   createColorRasterizer,
   createSdfRasterizer,
-  cssFont,
+  faceLoaded,
+  isBoardFace,
+  loadFace,
+  pageFonts,
   SDF_CUTOFF,
 } from './text/font';
 import { GlyphAtlas } from './text/glyph-atlas';
+import { onGoogleFontsReady } from './text/google-fonts';
 import { createWebGlBackend } from './webgl/gl-backend';
 import { requestWebGpuBackend } from './webgpu/gpu-backend';
-
-/** Text whose glyphs make the browser load both the Latin and the Cyrillic subset of a face. */
-const FACE_SAMPLE = 'AaЯя';
 
 export type GridStyle = 'dots' | 'lines';
 
@@ -156,10 +160,13 @@ export class BoardRenderer {
   private sourceReferences = new Map<string, number>();
   /** Connectors added/changed since the last frame. */
   private pendingLines = new Set<string>();
-  /** Which board font faces were loaded when glyphs were last reset. */
-  private fontSignature = '';
-  /** A font finished loading since the last frame: maybe one of the board's faces. */
+  /** A face of the board's fonts finished loading since the last frame. */
   private fontsChanged = false;
+  private fontsChange = new Set<() => void>();
+  /** Faces asked for (`requestFaces`): those the text on the board has used. */
+  private requestedVariants = new Set<FontVariant>();
+  /** Faces seen loaded: loading one again, or its event, redraws nothing. */
+  private loadedFaces = new WeakSet<FontFace>();
   private textErrorLogged = false;
 
   /** Without a backend factory it draws with WebGL2; `createRenderer` picks one for you. */
@@ -213,15 +220,28 @@ export class BoardRenderer {
       this.scene.subscribe((changes) => this.onSceneChanges(changes)),
       this.camera.subscribe(() => this.requestRender()),
     );
+    // Shapes and text are read from the scene each frame, but media is tracked by scene
+    // events: images and audio already on the board (a board loaded before this renderer
+    // was created) have to be picked up here, or they wouldn't show until they change.
+    for (const element of this.scene.all())
+      if (isMedia(element)) this.trackMedia(element.id, element.media.source);
     // Web fonts load asynchronously: glyphs and metrics cached before that belong to the
     // fallback. Each face loads separately and other fonts on the page fire the same
     // event, so glyphs are only dropped when one of the board's faces became available.
-    const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+    const fontSet = pageFonts();
     if (fontSet) {
-      this.fontSignature = this.loadedFaces();
-      fontSet.addEventListener('loadingdone', this.onFontsLoaded);
-      this.disposers.push(() => fontSet.removeEventListener('loadingdone', this.onFontsLoaded));
-      this.loadFaces();
+      const onLoaded = (event: Event) =>
+        this.onFacesLoaded((event as FontFaceSetLoadEvent).fontfaces);
+      fontSet.addEventListener('loadingdone', onLoaded);
+      this.disposers.push(
+        () => fontSet.removeEventListener('loadingdone', onLoaded),
+        // Faces asked for before the stylesheet arrived weren't declared: asks again.
+        onGoogleFontsReady(() => {
+          for (const variant of this.requestedVariants) void this.downloadFace(variant);
+        }),
+      );
+      for (const element of this.scene.all())
+        if (isShape(element) && element.text) this.requestFaces(element.text);
     }
     this.size = new CanvasSize(this.canvas, () => this.resize());
     this.disposers.push(() => this.size.dispose());
@@ -233,14 +253,48 @@ export class BoardRenderer {
     return this.gpu.kind;
   }
 
-  /** Drops cached glyphs and text layouts, e.g. after a font finished loading. */
+  /**
+   * Drops cached glyphs and text layouts, e.g. after a font finished loading, and tells
+   * `onFontsChange` listeners.
+   */
   refreshFonts(): void {
-    this.fontSignature = this.loadedFaces();
     this.measurer.clear();
     this.sdfAtlas.reset();
     this.colorAtlas.reset();
     this.textLayer.resetLayouts();
     this.requestRender();
+    for (const callback of this.fontsChange) callback();
+  }
+
+  /**
+   * Calls `callback` when faces of the board's fonts finished loading (`refreshFonts`):
+   * text measured before was measured with the fallback. Returns the unsubscribe function.
+   */
+  onFontsChange(callback: () => void): () => void {
+    this.fontsChange.add(callback);
+    return () => this.fontsChange.delete(callback);
+  }
+
+  /**
+   * Downloads the faces of `variants` (as text using them on the board would); resolves
+   * once they loaded or failed to. Text can switch to a font or style when it is there,
+   * not show a fallback first.
+   */
+  loadFonts(variants: Iterable<FontVariant>): Promise<void> {
+    if (!pageFonts()) return Promise.resolve();
+    const loads = [...variants].map((variant) => {
+      this.requestedVariants.add(variant);
+      return this.downloadFace(variant);
+    });
+    return Promise.all(loads).then(() => undefined);
+  }
+
+  /**
+   * Whether text in `variant` is measured with its final font: the face loaded, or nothing
+   * on the page declares it (the fallback is what will be drawn).
+   */
+  fontLoaded(variant: FontVariant): boolean {
+    return faceLoaded(variant);
   }
 
   /** Layout the renderer uses for an element's text (cached). For editors and hit testing text. */
@@ -327,7 +381,7 @@ export class BoardRenderer {
     if (this.fontsChanged) {
       this.fontsChanged = false;
       // Glyphs and metrics cached so far belong to the fallback font.
-      if (this.loadedFaces() !== this.fontSignature) this.refreshFonts();
+      this.refreshFonts();
     }
     if (this.needsRebuild) {
       this.store.rebuild(this.scene.sortedByZ());
@@ -415,6 +469,7 @@ export class BoardRenderer {
     for (const dispose of this.disposers) dispose();
     this.disposers = [];
     this.afterRender.clear();
+    this.fontsChange.clear();
     this.mediaPass.dispose();
     this.gpu.destroy();
   }
@@ -460,38 +515,40 @@ export class BoardRenderer {
   }
 
   /**
-   * A font finished loading, maybe one of the board's faces. Faces finish one by one (and
-   * the event fires for every font on the page): the check and the reset happen once, in
-   * the next frame, however many arrived meanwhile.
+   * Asks the browser for the faces `block` uses that weren't asked for yet. Canvas text
+   * doesn't make it download a web font; and only the fonts on the board are downloaded.
    */
-  private readonly onFontsLoaded = () => {
+  private requestFaces(block: TextBlock): void {
+    for (const variant of textVariants(block)) {
+      if (this.requestedVariants.has(variant)) continue;
+      this.requestedVariants.add(variant);
+      void this.downloadFace(variant);
+    }
+  }
+
+  private downloadFace(variant: FontVariant): Promise<void> {
+    return loadFace(variant).then(
+      (faces) => this.onFacesLoaded(faces),
+      () => undefined,
+    );
+  }
+
+  /**
+   * Fonts finished loading. Faces finish one by one, and the event fires for every font on
+   * the page: the reset happens once, in the next frame, if one of the board's arrived.
+   */
+  private onFacesLoaded(faces: readonly FontFace[]): void {
+    let arrived = false;
+    for (const face of faces) {
+      if (face.status !== 'loaded' || !isBoardFace(face) || this.loadedFaces.has(face)) continue;
+      this.loadedFaces.add(face);
+      arrived = true;
+    }
+    if (!arrived) return;
+    // Measured from now on in the faces that arrived; glyphs and layouts in the next frame.
+    this.measurer.clear();
     this.fontsChanged = true;
     this.requestRender();
-  };
-
-  /** Canvas measuring doesn't make the browser fetch a web font: asks for every face. */
-  private loadFaces(): void {
-    const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
-    if (!fontSet) return;
-    for (const face of this.faces())
-      fontSet.load(face, FACE_SAMPLE).then(this.onFontsLoaded, () => undefined);
-  }
-
-  /** Every face text can use: each family of `FONT_FAMILIES` in regular/bold/italic. */
-  private faces(): string[] {
-    const out: string[] = [];
-    for (let variant = 0; variant < FONT_FAMILIES.length * 4; variant++)
-      out.push(cssFont(variant, 16));
-    return out;
-  }
-
-  /** Load state of the board's font faces (Latin and Cyrillic subsets). */
-  private loadedFaces(): string {
-    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
-    if (!fonts) return '';
-    return this.faces()
-      .map((font) => (fonts.check(font, FACE_SAMPLE) ? '1' : '0'))
-      .join('');
   }
 
   private onSceneChanges(changes: SceneChanges): void {
@@ -503,8 +560,13 @@ export class BoardRenderer {
     }
     for (const element of changes.added)
       if (drawnAsLine(element)) this.pendingLines.add(element.id);
-    for (const element of [...changes.added, ...changes.updated])
+    for (const element of [...changes.added, ...changes.updated]) {
       this.trackMedia(element.id, isMedia(element) ? element.media.source : undefined);
+      // Text in a font or style new to the board: its faces start loading.
+      const before = changes.previous.get(element.id);
+      if (isShape(element) && element.text && element.text !== (before as ShapeElement)?.text)
+        this.requestFaces(element.text);
+    }
     for (const element of changes.updated)
       if (drawnAsLine(element)) this.pendingLines.add(element.id);
     if (!this.needsRebuild) {

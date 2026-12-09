@@ -25,11 +25,11 @@ const ALIGNS: Array<[TextAlign, string]> = [
 function AlignIcon({ align }: { align: TextAlign }) {
   return (
     <svg viewBox="0 0 16 16" width="16" height="16">
-      {[14, 9, 12, 7].map((length, i) => (
+      {[14, 9, 12, 7].map((length, index) => (
         <rect
-          key={i}
+          key={index}
           x={align === 'left' ? 1 : align === 'right' ? 15 - length : (16 - length) / 2}
-          y={2 + i * 3.5}
+          y={2 + index * 3.5}
           width={length}
           height={1.6}
           rx={0.8}
@@ -103,13 +103,15 @@ export function TextToolbar() {
         >
           A+
         </button>
-        <button
-          className={format.autoSize ? 'wide active' : 'wide'}
-          title="Автоматический размер: текст заполняет стикер"
-          onClick={() => apply({ type: 'fontSize', size: 'auto' })}
-        >
-          Авто
-        </button>
+        {format.canAutoSize && (
+          <button
+            className={format.autoSize ? 'wide active' : 'wide'}
+            title="Автоматический размер: текст заполняет стикер"
+            onClick={() => apply({ type: 'fontSize', size: 'auto' })}
+          >
+            Авто
+          </button>
+        )}
         <span className="sep" />
         {STYLES.map(([style, label, title]) => (
           <button

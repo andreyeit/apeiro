@@ -1,11 +1,12 @@
 import { GLYPH_LAYOUT, GLYPH_STRIDE, type TextLayer } from '../layers/text-layer';
 import type { GlyphAtlas } from '../text/glyph-atlas';
 import {
-  bindInstanceAttributes,
   compileProgram,
-  createUnitQuad,
+  createInstancedQuads,
+  deleteInstancedQuads,
   uniforms,
   uploadInstances,
+  type InstancedQuads,
 } from './gl-utils';
 import { TEXT_FRAGMENT, TEXT_VERTEX } from './shaders';
 
@@ -14,11 +15,8 @@ interface AtlasTexture {
   size: number;
 }
 
-interface Resources {
+interface Resources extends InstancedQuads {
   program: WebGLProgram;
-  vao: WebGLVertexArrayObject;
-  quad: WebGLBuffer;
-  instances: WebGLBuffer;
   instanceBytes: number;
   sdf: AtlasTexture;
   color: AtlasTexture;
@@ -46,21 +44,9 @@ export class TextPass {
   initialize(): void {
     const gl = this.gl;
     const program = compileProgram(gl, TEXT_VERTEX, TEXT_FRAGMENT);
-    const vao = gl.createVertexArray()!;
-    gl.bindVertexArray(vao);
-
-    const quad = createUnitQuad(gl);
-    const instances = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, instances);
-    bindInstanceAttributes(gl, GLYPH_LAYOUT);
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-
     this.resources = {
+      ...createInstancedQuads(gl, GLYPH_LAYOUT),
       program,
-      vao,
-      quad,
-      instances,
       instanceBytes: 0,
       sdf: { texture: this.createTexture(), size: 0 },
       color: { texture: this.createTexture(), size: 0 },
@@ -122,9 +108,7 @@ export class TextPass {
     if (!resources) return;
     const gl = this.gl;
     gl.deleteProgram(resources.program);
-    gl.deleteVertexArray(resources.vao);
-    gl.deleteBuffer(resources.quad);
-    gl.deleteBuffer(resources.instances);
+    deleteInstancedQuads(gl, resources);
     gl.deleteTexture(resources.sdf.texture);
     gl.deleteTexture(resources.color.texture);
     this.resources = null;

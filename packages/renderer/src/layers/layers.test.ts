@@ -156,7 +156,7 @@ describe('text', () => {
     atlas.insert('b', raster(10), 32);
     expect(atlas.size).toBe(32);
     const generation = atlas.generation;
-    for (let i = 0; i < 10; i++) atlas.insert(`g${i}`, raster(10), 32);
+    for (let index = 0; index < 10; index++) atlas.insert(`g${index}`, raster(10), 32);
     expect(atlas.generation).toBeGreaterThan(generation);
     expect(atlas.insert('huge', raster(64), 32)).toMatchObject({ width: 0, height: 0 });
     expect(atlas.takeUploads().full).toBe(true);

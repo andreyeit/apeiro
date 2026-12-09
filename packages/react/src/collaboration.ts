@@ -1,8 +1,12 @@
 import type { BoardCollaboration, BoardCollaborationConnection, BoardEditor } from '@apeiro/editor';
 import { useEffect, useRef, useState } from 'react';
 
-const sameKey = (a: readonly unknown[] | undefined, b: readonly unknown[] | undefined) =>
-  a === b || (!!a && !!b && a.length === b.length && a.every((item, i) => Object.is(item, b[i])));
+const sameKey = (first: readonly unknown[] | undefined, second: readonly unknown[] | undefined) =>
+  first === second ||
+  (!!first &&
+    !!second &&
+    first.length === second.length &&
+    first.every((item, index) => Object.is(item, second[index])));
 
 /** Connect before mounting descendants, including those declared directly under a provider. */
 export function useCollaboration(

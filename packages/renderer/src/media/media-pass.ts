@@ -298,7 +298,9 @@ export class MediaPass {
   private async load(source: string, entry: ImageEntry, generation: number): Promise<void> {
     const current = () => generation === this.generation && this.images.get(source) === entry;
     try {
-      const response = await fetch(source, { credentials: 'omit' });
+      // The session cookie goes to the page's own origin only (files behind a login, as for
+      // `<audio>`); other origins get no cookies.
+      const response = await fetch(source, { credentials: 'same-origin' });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const declared = Number(response.headers.get('content-length') ?? 0);
       if (declared > MAX_IMAGE_BYTES) throw new Error('image too large');

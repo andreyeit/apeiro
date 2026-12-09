@@ -131,27 +131,27 @@ describe('Socket.IO rooms', () => {
     const host = await server();
     const first = client(host.url),
       second = client(host.url);
-    const a = board(first),
-      b = board(second);
+    const firstBoard = board(first),
+      secondBoard = board(second);
     await Promise.all([first.whenSynced, second.whenSynced]);
-    a.elements.add([rect], { select: false });
-    await eventually(() => expect(b.scene.has('a')).toBe(true));
-    a.selection.set(['a']);
-    await eventually(() => expect(b.isElementLocked('a')).toBe(true));
-    b.elements.update(['a'], { x: 50 });
-    expect((b.scene.get('a') as ShapeElement).x).toBe(0);
+    firstBoard.elements.add([rect], { select: false });
+    await eventually(() => expect(secondBoard.scene.has('a')).toBe(true));
+    firstBoard.selection.set(['a']);
+    await eventually(() => expect(secondBoard.isElementLocked('a')).toBe(true));
+    secondBoard.elements.update(['a'], { x: 50 });
+    expect((secondBoard.scene.get('a') as ShapeElement).x).toBe(0);
     first.socket.disconnect();
-    await eventually(() => expect(b.isElementLocked('a')).toBe(false));
-    b.selection.set(['a']);
+    await eventually(() => expect(secondBoard.isElementLocked('a')).toBe(false));
+    secondBoard.selection.set(['a']);
     first.socket.connect();
     await eventually(() => expect(first.status).toBe('connected'));
     await eventually(() => {
-      expect(a.isElementLocked('a')).toBe(true);
-      expect(a.selection.ids).toEqual([]);
-      expect(b.isElementLocked('a')).toBe(false);
+      expect(firstBoard.isElementLocked('a')).toBe(true);
+      expect(firstBoard.selection.ids).toEqual([]);
+      expect(secondBoard.isElementLocked('a')).toBe(false);
     });
-    b.selection.clear();
-    await eventually(() => expect(a.isElementLocked('a')).toBe(false));
+    secondBoard.selection.clear();
+    await eventually(() => expect(firstBoard.isElementLocked('a')).toBe(false));
   });
 
   test('automatically reconnects after a dropped transport and resumes updates', async () => {
@@ -215,22 +215,26 @@ describe('Socket.IO rooms', () => {
 
   test('destroy is idempotent, releases presence and preserves external resources', async () => {
     const host = await server();
-    const doc = new Y.Doc();
-    const awareness = new Awareness(doc);
+    const sharedDocument = new Y.Doc();
+    const awareness = new Awareness(sharedDocument);
     cleanups.push(() => {
       awareness.destroy();
-      doc.destroy();
+      sharedDocument.destroy();
     });
-    const first = client(host.url, 'test', { document: doc, awareness }),
+    const first = client(host.url, 'test', { document: sharedDocument, awareness }),
       second = client(host.url);
     await Promise.all([first.whenSynced, second.whenSynced]);
     awareness.setLocalStateField('user', 'first');
-    await eventually(() => expect(second.awareness.getStates().has(doc.clientID)).toBe(true));
+    await eventually(() =>
+      expect(second.awareness.getStates().has(sharedDocument.clientID)).toBe(true),
+    );
     first.destroy();
     first.destroy();
-    await eventually(() => expect(second.awareness.getStates().has(doc.clientID)).toBe(false));
+    await eventually(() =>
+      expect(second.awareness.getStates().has(sharedDocument.clientID)).toBe(false),
+    );
     expect(first.status).toBe('destroyed');
-    expect(doc.isDestroyed).toBe(false);
+    expect(sharedDocument.isDestroyed).toBe(false);
     awareness.setLocalStateField('still-usable', true);
     expect(awareness.getLocalState()?.['still-usable']).toBe(true);
   });
@@ -268,6 +272,49 @@ describe('Socket.IO rooms', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(first.awareness.getLocalState()).toEqual(before);
   });
+
+  test('coalesces Awareness messages, the latest state last, and sends leaving at once', async () => {
+    const host = await server();
+    const first = client(host.url),
+      second = client(host.url);
+    await Promise.all([first.whenSynced, second.whenSynced]);
+    const emit = vi.spyOn(first.socket, 'emit');
+    const sent = () => emit.mock.calls.filter(([event]) => event === 'apeiro:awareness').length;
+    // A pointer reporting much faster than a server takes messages.
+    for (let index = 1; index <= 50; index++) first.awareness.setLocalStateField('cursor', index);
+    expect(sent()).toBeLessThanOrEqual(1);
+    await eventually(() =>
+      expect(second.awareness.getStates().get(first.document.clientID)?.cursor).toBe(50),
+    );
+    expect(sent()).toBeLessThanOrEqual(2);
+    const before = sent();
+    first.awareness.setLocalStateField('cursor', 51);
+    first.awareness.setLocalState(null);
+    expect(sent()).toBe(before + 1);
+    await eventually(() =>
+      expect(second.awareness.getStates().has(first.document.clientID)).toBe(false),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(sent()).toBe(before + 1);
+  });
+
+  test('reconnecting does not send the whole document again', async () => {
+    const host = await server();
+    const provider = client(host.url);
+    provider.document.getText('text').insert(0, 'x'.repeat(100_000));
+    await provider.whenSynced;
+    const room = () => host.rooms.getDocument('test')!.getText('text');
+    await eventually(() => expect(room().length).toBe(100_000));
+    const emit = vi.spyOn(provider.socket, 'emit');
+    provider.socket.disconnect();
+    provider.document.getText('text').insert(0, 'offline ');
+    provider.socket.connect();
+    await eventually(() => expect(provider.status).toBe('connected'));
+    await eventually(() => expect(room().toString().startsWith('offline x')).toBe(true));
+    // The request carried the document; the room had it all after that.
+    expect(emit.mock.calls.filter(([event]) => event === 'apeiro:sync')).toHaveLength(1);
+    expect(emit.mock.calls.filter(([event]) => event === 'apeiro:update')).toHaveLength(0);
+  });
 });
 
 function connectBoard(options: SocketIOOptions) {
@@ -287,14 +334,14 @@ function connectBoard(options: SocketIOOptions) {
 describe('declarative socketIO adapter', () => {
   test('creating inline descriptors opens no sockets and leaves external documents untouched', async () => {
     const host = await server();
-    const doc = new Y.Doc();
-    cleanups.push(() => doc.destroy());
-    const first = socketIO({ url: host.url, roomId: 'test', document: doc });
-    const second = socketIO({ url: host.url, roomId: 'test', document: doc });
+    const sharedDocument = new Y.Doc();
+    cleanups.push(() => sharedDocument.destroy());
+    const first = socketIO({ url: host.url, roomId: 'test', document: sharedDocument });
+    const second = socketIO({ url: host.url, roomId: 'test', document: sharedDocument });
     expect(first.key).toEqual(second.key);
     expect(host.io.sockets.sockets.size).toBe(0);
     expect(host.rooms.getDocument('test')).toBeUndefined();
-    expect(doc.isDestroyed).toBe(false);
+    expect(sharedDocument.isDestroyed).toBe(false);
   });
 
   test('creates resources, syncs and seeds before ready, and releases its socket on destroy', async () => {
@@ -350,13 +397,18 @@ describe('declarative socketIO adapter', () => {
 
   test('preserves supplied document and Awareness and releases reservations on board destruction', async () => {
     const host = await server();
-    const doc = new Y.Doc();
-    const awareness = new Awareness(doc);
+    const sharedDocument = new Y.Doc();
+    const awareness = new Awareness(sharedDocument);
     cleanups.push(() => {
       awareness.destroy();
-      doc.destroy();
+      sharedDocument.destroy();
     });
-    const first = connectBoard({ url: host.url, roomId: 'test', document: doc, awareness });
+    const first = connectBoard({
+      url: host.url,
+      roomId: 'test',
+      document: sharedDocument,
+      awareness,
+    });
     const observer = client(host.url);
     const second = board(observer);
     await Promise.all([first.connection.ready, observer.whenSynced]);
@@ -364,7 +416,7 @@ describe('declarative socketIO adapter', () => {
     await eventually(() => expect(second.isElementLocked('a')).toBe(true));
     first.editor.destroy();
     await eventually(() => expect(second.isElementLocked('a')).toBe(false));
-    expect(doc.isDestroyed).toBe(false);
+    expect(sharedDocument.isDestroyed).toBe(false);
     awareness.setLocalStateField('usable', true);
     expect(awareness.getLocalState()?.['usable']).toBe(true);
     await eventually(() => expect(host.io.sockets.sockets.size).toBe(1));
@@ -388,12 +440,12 @@ describe('declarative socketIO adapter', () => {
           finish = () => resolve(undefined);
         }),
     });
-    const doc = new Y.Doc();
-    cleanups.push(() => doc.destroy());
+    const sharedDocument = new Y.Doc();
+    cleanups.push(() => sharedDocument.destroy());
     const first = connectBoard({
       url: host.url,
       roomId: 'test',
-      document: doc,
+      document: sharedDocument,
       initialElements: [rect],
     });
     await eventually(() => expect(finish).toBeTypeOf('function'));
@@ -401,7 +453,7 @@ describe('declarative socketIO adapter', () => {
     finish();
     await expect(first.connection.ready).rejects.toThrow('destroyed');
     expect(first.editor.scene.size).toBe(0);
-    expect(doc.isDestroyed).toBe(false);
+    expect(sharedDocument.isDestroyed).toBe(false);
     await eventually(() => expect(host.io.sockets.sockets.size).toBe(0));
   });
 });
@@ -460,16 +512,16 @@ describe('plain collaboration configuration', () => {
 
   test('destroying before the lazy import finishes never opens a connection or seeds the document', async () => {
     const host = await server();
-    const doc = new Y.Doc();
+    const sharedDocument = new Y.Doc();
     const editor = new BoardEditor();
     cleanups.push(() => {
       editor.destroy();
-      doc.destroy();
+      sharedDocument.destroy();
     });
     const adapter = collaborationAdapter({
       url: host.url,
       roomId: 'test',
-      document: doc,
+      document: sharedDocument,
       socketOptions: { transports: ['websocket'] },
       initialElements: [rect],
     })!;
@@ -480,24 +532,24 @@ describe('plain collaboration configuration', () => {
     expect(host.io.sockets.sockets.size).toBe(0);
     expect(host.rooms.getDocument('test')).toBeUndefined();
     expect(editor.scene.size).toBe(0);
-    expect(doc.isDestroyed).toBe(false);
+    expect(sharedDocument.isDestroyed).toBe(false);
   });
 
   test('document-only configuration uses existing Yjs resources and waits for their sync', async () => {
-    const doc = new Y.Doc();
-    const awareness = new Awareness(doc);
+    const sharedDocument = new Y.Doc();
+    const awareness = new Awareness(sharedDocument);
     const editor = new BoardEditor();
     cleanups.push(() => {
       editor.destroy();
       awareness.destroy();
-      doc.destroy();
+      sharedDocument.destroy();
     });
     let finish!: () => void;
     const whenSynced = new Promise<void>((resolve) => {
       finish = resolve;
     });
     const adapter = collaborationAdapter({
-      document: doc,
+      document: sharedDocument,
       awareness,
       whenSynced,
       initialElements: [rect],
@@ -509,7 +561,7 @@ describe('plain collaboration configuration', () => {
     await connection.ready;
     expect(editor.scene.has('a')).toBe(true);
     connection.destroy();
-    expect(doc.isDestroyed).toBe(false);
+    expect(sharedDocument.isDestroyed).toBe(false);
     awareness.setLocalStateField('usable', true);
     expect(awareness.getLocalState()?.['usable']).toBe(true);
   });

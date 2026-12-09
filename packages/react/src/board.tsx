@@ -77,8 +77,15 @@ export interface BoardViewProps {
    * can't start (no WebGPU or WebGL2) or initial collaboration fails; a function gets
    * the error. Nothing by default.
    */
-  errorFallback?: ReactNode | ((error: unknown) => ReactNode);
+  errorFallback?: BoardErrorFallback;
 }
+
+/** What to show when a board can't start: content, or made from the error. */
+export type BoardErrorFallback = ReactNode | ((error: unknown) => ReactNode);
+
+/** The content `errorFallback` shows for `error`. */
+const errorContent = (errorFallback: BoardErrorFallback | undefined, error: unknown): ReactNode =>
+  typeof errorFallback === 'function' ? errorFallback(error) : errorFallback;
 
 export interface BoardProviderProps {
   /** The board: content, settings and callbacks (see `BoardOptions`). */
@@ -88,7 +95,7 @@ export interface BoardProviderProps {
   /** Shown until the collaboration adapter finishes its initial synchronization. */
   fallback?: ReactNode;
   /** Shown if collaboration cannot connect or synchronize. */
-  errorFallback?: ReactNode | ((error: unknown) => ReactNode);
+  errorFallback?: BoardErrorFallback;
   /**
    * Show this editor instead of creating one: pass it for the provider's whole lifetime
    * (it may be another editor later), or never. It is not destroyed on unmount, and its
@@ -204,9 +211,7 @@ export function BoardProvider({
     [editor, reportError, ready],
   );
   const shown = connection.failed
-    ? typeof errorFallback === 'function'
-      ? errorFallback(connection.error)
-      : errorFallback
+    ? errorContent(errorFallback, connection.error)
     : connection.ready
       ? children
       : fallback;
@@ -242,11 +247,7 @@ export function Board(props: BoardProps) {
       collaboration={collaboration}
       fallback={<BoardSyncFallback {...view}>{view.fallback}</BoardSyncFallback>}
       errorFallback={(error) => (
-        <BoardSyncFallback {...view}>
-          {typeof view.errorFallback === 'function'
-            ? view.errorFallback(error)
-            : view.errorFallback}
-        </BoardSyncFallback>
+        <BoardSyncFallback {...view}>{errorContent(view.errorFallback, error)}</BoardSyncFallback>
       )}
     >
       <ProvidedBoardView {...view} />
@@ -261,19 +262,38 @@ function ProvidedBoardView(props: BoardViewProps) {
 
 const FILL: CSSProperties = { position: 'absolute', inset: 0 };
 
-/** Keep the canvas box in the layout while its collaboration connection is pending. */
-function BoardSyncFallback({ className, style, children }: BoardViewProps) {
+/** The board's box on the page (`.ap-host`), styled by the app's `className` and `style`. */
+function BoardHost({
+  className,
+  style,
+  children,
+}: Pick<BoardViewProps, 'className' | 'style' | 'children'>) {
   return (
     <div
       className={className ? `ap-host ${className}` : 'ap-host'}
       style={{ position: 'relative', overflow: 'hidden', ...style }}
     >
-      {children !== undefined && children !== null && (
-        <div className="ap-fallback" style={FILL}>
-          {children}
-        </div>
-      )}
+      {children}
     </div>
+  );
+}
+
+/** A fallback over the whole box, when there is one. */
+function Fallback({ children }: { children: ReactNode }) {
+  if (children === undefined || children === null) return null;
+  return (
+    <div className="ap-fallback" style={FILL}>
+      {children}
+    </div>
+  );
+}
+
+/** Keep the canvas box in the layout while its collaboration connection is pending. */
+function BoardSyncFallback({ className, style, children }: BoardViewProps) {
+  return (
+    <BoardHost className={className} style={style}>
+      <Fallback>{children}</Fallback>
+    </BoardHost>
   );
 }
 
@@ -318,28 +338,15 @@ function BoardView({
     };
   }, [editor, client, reportError, notifyReady]);
 
-  const shown = failed
-    ? typeof errorFallback === 'function'
-      ? errorFallback(failure.error)
-      : errorFallback
-    : ready
-      ? null
-      : fallback;
+  const shown = failed ? errorContent(errorFallback, failure.error) : ready ? null : fallback;
   return (
-    <div
-      className={className ? `ap-host ${className}` : 'ap-host'}
-      style={{ position: 'relative', overflow: 'hidden', ...style }}
-    >
+    <BoardHost className={className} style={style}>
       {client && <div ref={host} className="ap-mount" style={FILL} />}
-      {shown !== undefined && shown !== null && (
-        <div className="ap-fallback" style={FILL}>
-          {shown}
-        </div>
-      )}
+      <Fallback>{shown}</Fallback>
       {client && !failed && children !== undefined && children !== null && (
         <div className="ap-ui">{children}</div>
       )}
-    </div>
+    </BoardHost>
   );
 }
 

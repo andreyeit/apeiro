@@ -101,6 +101,17 @@ export function applyStyle(
   return normalizeRuns(styled);
 }
 
+/** `block` with `patch` applied to the range [from, to) of its runs (see `applyStyle`). */
+export const withStyle = (
+  block: TextBlock,
+  from: number,
+  to: number,
+  patch: TextStyle,
+): TextBlock => ({
+  ...block,
+  runs: applyStyle(block.runs, from, to, patch),
+});
+
 /**
  * Replaces [from, to) with `text`, styled like the run it lands in plus `style` (e.g. what
  * the user toggled with a collapsed caret, or a link).

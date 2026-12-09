@@ -67,8 +67,22 @@ export type OverlayLayer = (context: CanvasRenderingContext2D, zoom: number) => 
 export class Overlay {
   private context: CanvasRenderingContext2D;
   private frame = 0;
+  private selected = new Set<string>();
+  /**
+   * Called when `selection` is replaced, right away: the editor's selection must not wait
+   * for the next frame (after undo it would list elements that are gone until then).
+   */
+  onSelect: (() => void) | null = null;
+
   /** Selected element ids. */
-  selection = new Set<string>();
+  get selection(): Set<string> {
+    return this.selected;
+  }
+
+  set selection(ids: Set<string>) {
+    this.selected = ids;
+    this.onSelect?.();
+  }
   marquee: Box | null = null;
   /** Smart guides of the move or resize in progress (see `snapBox`). */
   guides: SnapGuide[] = [];

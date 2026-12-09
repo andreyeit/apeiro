@@ -2,16 +2,20 @@ import type { BackendContext, FrameParams, RenderBackend } from '../backend';
 import { byteRuns } from '../layers/buffer-upload';
 import { INSTANCE_STRIDE, SHAPE_LAYOUT } from '../layers/instance-store';
 import { GlMedia } from './gl-media';
-import { bindInstanceAttributes, compileProgram, createUnitQuad, uniforms } from './gl-utils';
+import {
+  compileProgram,
+  createInstancedQuads,
+  deleteInstancedQuads,
+  uniforms,
+  type InstancedQuads,
+} from './gl-utils';
 import { LinePass } from './line-pass';
 import { GRID_FRAGMENT, GRID_VERTEX, SHAPE_FRAGMENT, SHAPE_VERTEX } from './shaders';
 import { TextPass } from './text-pass';
 
 interface Resources {
   shapeProgram: WebGLProgram;
-  shapeVao: WebGLVertexArrayObject;
-  quadBuffer: WebGLBuffer;
-  instanceBuffer: WebGLBuffer;
+  shapes: InstancedQuads;
   instanceCapacity: number;
   shapeUniforms: Record<'u_camera' | 'u_viewport' | 'u_depthOnly', WebGLUniformLocation | null>;
   gridProgram: WebGLProgram;
@@ -124,7 +128,7 @@ class WebGlBackend implements RenderBackend {
       gl.useProgram(resources.shapeProgram);
       gl.uniform3f(resources.shapeUniforms.u_camera, frame.x, frame.y, frame.zoom);
       gl.uniform2f(resources.shapeUniforms.u_viewport, frame.viewportWidth, frame.viewportHeight);
-      gl.bindVertexArray(resources.shapeVao);
+      gl.bindVertexArray(resources.shapes.vao);
       gl.depthMask(false);
       gl.uniform1f(resources.shapeUniforms.u_depthOnly, 0);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, store.count);
@@ -177,9 +181,7 @@ class WebGlBackend implements RenderBackend {
     this.resources = null; // not ready: a late requestRender must not draw with deleted objects
     if (resources) {
       const gl = this.gl;
-      gl.deleteBuffer(resources.instanceBuffer);
-      gl.deleteBuffer(resources.quadBuffer);
-      gl.deleteVertexArray(resources.shapeVao);
+      deleteInstancedQuads(gl, resources.shapes);
       gl.deleteVertexArray(resources.gridVao);
       gl.deleteProgram(resources.shapeProgram);
       gl.deleteProgram(resources.gridProgram);
@@ -204,7 +206,7 @@ class WebGlBackend implements RenderBackend {
     const dirty = store.takeDirty();
     if (dirty.kind === 'none') return;
     const gl = this.gl;
-    gl.bindBuffer(gl.ARRAY_BUFFER, resources.instanceBuffer);
+    gl.bindBuffer(gl.ARRAY_BUFFER, resources.shapes.instances);
     const data = store.data;
 
     if (dirty.kind === 'all' || store.capacity !== resources.instanceCapacity) {
@@ -247,27 +249,13 @@ class WebGlBackend implements RenderBackend {
     const shapeProgram = compileProgram(gl, SHAPE_VERTEX, SHAPE_FRAGMENT);
     const gridProgram = compileProgram(gl, GRID_VERTEX, GRID_FRAGMENT);
 
-    const shapeVao = gl.createVertexArray()!;
-    gl.bindVertexArray(shapeVao);
-
-    const quad = createUnitQuad(gl);
-    const instanceBuffer = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-    bindInstanceAttributes(gl, SHAPE_LAYOUT);
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-
-    const gridVao = gl.createVertexArray()!;
-
     return {
       shapeProgram,
-      shapeVao,
-      quadBuffer: quad,
-      instanceBuffer,
+      shapes: createInstancedQuads(gl, SHAPE_LAYOUT),
       instanceCapacity: -1, // forces the first upload to allocate
       shapeUniforms: uniforms(gl, shapeProgram, ['u_camera', 'u_viewport', 'u_depthOnly'] as const),
       gridProgram,
-      gridVao,
+      gridVao: gl.createVertexArray()!,
       gridUniforms: uniforms(gl, gridProgram, [
         'u_camera',
         'u_dpr',

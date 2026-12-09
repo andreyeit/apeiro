@@ -1,18 +1,16 @@
 import { LINE_LAYOUT, LINE_STRIDE, type LineLayer } from '../layers/line-layer';
 import {
-  bindInstanceAttributes,
   compileProgram,
-  createUnitQuad,
+  createInstancedQuads,
+  deleteInstancedQuads,
   uniforms,
   uploadInstances,
+  type InstancedQuads,
 } from './gl-utils';
 import { LINE_FRAGMENT, LINE_VERTEX } from './shaders';
 
-interface Resources {
+interface Resources extends InstancedQuads {
   program: WebGLProgram;
-  vao: WebGLVertexArrayObject;
-  quad: WebGLBuffer;
-  instances: WebGLBuffer;
   instanceBytes: number;
   uniforms: Record<'u_camera' | 'u_viewport' | 'u_depthOnly', WebGLUniformLocation | null>;
 }
@@ -34,20 +32,9 @@ export class LinePass {
   initialize(): void {
     const gl = this.gl;
     const program = compileProgram(gl, LINE_VERTEX, LINE_FRAGMENT);
-    const vao = gl.createVertexArray()!;
-    gl.bindVertexArray(vao);
-    const quad = createUnitQuad(gl);
-    const instances = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, instances);
-    bindInstanceAttributes(gl, LINE_LAYOUT);
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-
     this.resources = {
+      ...createInstancedQuads(gl, LINE_LAYOUT),
       program,
-      vao,
-      quad,
-      instances,
       instanceBytes: 0,
       uniforms: uniforms(gl, program, ['u_camera', 'u_viewport', 'u_depthOnly'] as const),
     };
@@ -84,9 +71,7 @@ export class LinePass {
     if (!resources) return;
     const gl = this.gl;
     gl.deleteProgram(resources.program);
-    gl.deleteVertexArray(resources.vao);
-    gl.deleteBuffer(resources.quad);
-    gl.deleteBuffer(resources.instances);
+    deleteInstancedQuads(gl, resources);
     this.resources = null;
   }
 

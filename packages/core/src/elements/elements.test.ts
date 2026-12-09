@@ -139,12 +139,12 @@ describe('shape geometry', () => {
 
   test('polygon vertices fill the box', () => {
     const vertices = polygonVertices(100, 80, 5);
-    const xs = vertices.map((vertex) => vertex.x);
-    const ys = vertices.map((vertex) => vertex.y);
-    expect(Math.min(...xs)).toBeCloseTo(-50);
-    expect(Math.max(...xs)).toBeCloseTo(50);
-    expect(Math.min(...ys)).toBeCloseTo(-40);
-    expect(Math.max(...ys)).toBeCloseTo(40);
+    const xCoordinates = vertices.map((vertex) => vertex.x);
+    const yCoordinates = vertices.map((vertex) => vertex.y);
+    expect(Math.min(...xCoordinates)).toBeCloseTo(-50);
+    expect(Math.max(...xCoordinates)).toBeCloseTo(50);
+    expect(Math.min(...yCoordinates)).toBeCloseTo(-40);
+    expect(Math.max(...yCoordinates)).toBeCloseTo(40);
     expect(vertices[0]!.x).toBeCloseTo(0);
   });
 
@@ -218,6 +218,13 @@ describe('transform', () => {
     const bigger = { ...from, width: 200, height: 200 };
     const scaled = scaleElements([text], from, bigger, { scaleText: true }).get('t')!;
     expect(scaled.text?.fontSize).toBe(32);
+    // Sizes set on part of the text scale too, or that text would not follow the box.
+    const sized = {
+      ...text,
+      text: { ...text.text!, runs: [{ text: 'big', size: 40 }, { text: ' plain' }] },
+    };
+    const both = scaleElements([sized], from, bigger, { scaleText: true }).get('t')!;
+    expect(both.text?.runs).toEqual([{ text: 'big', size: 80 }, { text: ' plain' }]);
   });
 
   test('rotates and translates', () => {

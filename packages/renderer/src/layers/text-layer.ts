@@ -1,10 +1,13 @@
 import {
   AUTO_GROW_SHARE,
+  boxAroundPoint,
+  boxCenter,
   boxContainsBox,
   boxIntersects,
   inflateBox,
   isColorGlyph,
   isShape,
+  laidOutBlock,
   layoutText,
   textArea,
   type BoardElement,
@@ -135,6 +138,14 @@ interface LayoutInputs {
   strokeWidth: number;
   type: ShapeElement['type'];
   sides: ShapeElement['sides'];
+}
+
+/** Where an element's quads are placed: its center, and the top-left of its text area from there. */
+interface QuadOrigin {
+  centerX: number;
+  centerY: number;
+  offsetX: number;
+  offsetY: number;
 }
 
 /** Quads emitted for an element in the current build (empty if it was too small). */
@@ -609,8 +620,7 @@ export class TextLayer {
     element: ShapeElement,
     depth: number,
   ): boolean {
-    const centerX = element.x + element.width / 2;
-    const centerY = element.y + element.height / 2;
+    const { x: centerX, y: centerY } = boxCenter(element);
     if (
       block.centerX !== centerX ||
       block.centerY !== centerY ||
@@ -651,13 +661,9 @@ export class TextLayer {
     generations: string,
   ): void {
     this.forgetBlock(element.id);
+    const center = boxCenter(element);
     this.blocks.set(element.id, {
-      text: element.text!,
-      width: element.width,
-      height: element.height,
-      strokeWidth: element.strokeWidth,
-      type: element.type,
-      sides: element.sides,
+      ...layoutInputs(element),
       maxFontSize,
       greek,
       minPx: this.minPx,
@@ -666,8 +672,8 @@ export class TextLayer {
       crispScale,
       generations,
       theme: this.theme,
-      centerX: element.x + element.width / 2,
-      centerY: element.y + element.height / 2,
+      centerX: center.x,
+      centerY: center.y,
       rotation: element.rotation,
       depth,
       quads,
@@ -704,7 +710,7 @@ export class TextLayer {
     const startTime = performance.now();
     // Auto-width text never wraps: its box may lag behind (e.g. fonts loaded after it was sized).
     const noWrap = element.type === 'text' && block.sizing === 'auto-width';
-    const layout = layoutText(block, width, height, this.measurer, noWrap);
+    const layout = layoutText(laidOutBlock(element, block), width, height, this.measurer, noWrap);
     this.spend(startTime, 1);
     this.layouts.delete(block);
     this.layouts.set(block, { width, height, layout });
@@ -725,18 +731,14 @@ export class TextLayer {
     /** Device px per world unit to draw bitmap glyphs for, null for distance fields. */
     crispScale: number | null,
   ): boolean {
-    const area = textArea(element);
-    const centerX = element.x + element.width / 2;
-    const centerY = element.y + element.height / 2;
-    const offsetX = area.minX - element.width / 2;
-    const offsetY = area.minY - element.height / 2;
+    const origin = quadOrigin(element);
+    const { centerX, centerY, offsetX, offsetY } = origin;
 
     for (const laidOut of layout.glyphs) {
       if (this.quadCount >= this.options.maxQuads) return false;
       const color = isColorGlyph(laidOut.cluster);
       if (crispScale !== null && !color) {
-        const position = { centerX, centerY, offsetX, offsetY, depth };
-        if (this.emitBitmapGlyph(element, laidOut, position, crispScale)) continue;
+        if (this.emitBitmapGlyph(element, laidOut, origin, depth, crispScale)) continue;
       }
       const atlas = color ? this.colorAtlas : this.sdfAtlas;
       // Each glyph picks its own raster tier: sizes can differ within one text.
@@ -800,7 +802,8 @@ export class TextLayer {
   private emitBitmapGlyph(
     element: ShapeElement,
     laidOut: LaidOutGlyph,
-    position: { centerX: number; centerY: number; offsetX: number; offsetY: number; depth: number },
+    position: QuadOrigin,
+    depth: number,
     scale: number,
   ): boolean {
     // Pen position relative to the element's center, in device pixels.
@@ -837,7 +840,7 @@ export class TextLayer {
       glyph.width / scale,
       glyph.height / scale,
       0,
-      position.depth,
+      depth,
       glyph.x * texel,
       glyph.y * texel,
       (glyph.x + glyph.width) * texel,
@@ -865,11 +868,7 @@ export class TextLayer {
 
   /** Far away, each line becomes a translucent bar so the board keeps its texture. */
   private emitGreek(element: ShapeElement, layout: TextLayout, depth: number): boolean {
-    const area = textArea(element);
-    const centerX = element.x + element.width / 2;
-    const centerY = element.y + element.height / 2;
-    const offsetX = area.minX - element.width / 2;
-    const offsetY = area.minY - element.height / 2;
+    const { centerX, centerY, offsetX, offsetY } = quadOrigin(element);
     for (const line of layout.lines) {
       const size = line.size;
       if (this.quadCount >= this.options.maxQuads) return false;
@@ -1049,8 +1048,7 @@ export class TextLayer {
 
   /** Updates anchor and rotation of an element's quads (drag/rotate without relayout). */
   private moveRange(range: Range, element: ShapeElement): void {
-    const centerX = element.x + element.width / 2;
-    const centerY = element.y + element.height / 2;
+    const { x: centerX, y: centerY } = boxCenter(element);
     for (let quad = range.start; quad < range.end; quad++) {
       const floatOffset = quad * FLOATS;
       this.floats[floatOffset] = centerX;
@@ -1072,14 +1070,7 @@ export class TextLayer {
   /** Conservative overlap test that works for any rotation. */
   private overlaps(element: ShapeElement, box: Box): boolean {
     const radius = Math.hypot(element.width, element.height) / 2;
-    const centerX = element.x + element.width / 2;
-    const centerY = element.y + element.height / 2;
-    return boxIntersects(box, {
-      minX: centerX - radius,
-      minY: centerY - radius,
-      maxX: centerX + radius,
-      maxY: centerY + radius,
-    });
+    return boxIntersects(box, boxAroundPoint(boxCenter(element), radius));
   }
 
   private ensureCapacity(count: number): void {
@@ -1104,17 +1095,28 @@ function sameLayoutInputs(inputs: LayoutInputs, element: ShapeElement): boolean 
   );
 }
 
-function rangeOf(element: ShapeElement, start: number, end: number, crisp: boolean): Range {
+function layoutInputs(element: ShapeElement): LayoutInputs {
   return {
-    start,
-    end,
-    crisp,
     text: element.text!,
     width: element.width,
     height: element.height,
     strokeWidth: element.strokeWidth,
     type: element.type,
     sides: element.sides,
+  };
+}
+
+function rangeOf(element: ShapeElement, start: number, end: number, crisp: boolean): Range {
+  return { ...layoutInputs(element), start, end, crisp };
+}
+
+function quadOrigin(element: ShapeElement): QuadOrigin {
+  const area = textArea(element);
+  return {
+    centerX: element.x + element.width / 2,
+    centerY: element.y + element.height / 2,
+    offsetX: area.minX - element.width / 2,
+    offsetY: area.minY - element.height / 2,
   };
 }
 

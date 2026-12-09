@@ -129,5 +129,9 @@ export function handleShortcut(
 /** Zooms around the middle of the viewport. */
 function zoomStep(context: InputContext, factor: number): void {
   const { camera } = context;
-  context.animator.zoomAt({ x: camera.viewportWidth / 2, y: camera.viewportHeight / 2 }, factor);
+  context.animator.zoomAt(
+    { x: camera.viewportWidth / 2, y: camera.viewportHeight / 2 },
+    factor,
+    'user',
+  );
 }

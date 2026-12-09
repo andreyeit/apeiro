@@ -22,8 +22,11 @@ export interface BoardListenerHost {
   clientToWorld(clientX: number, clientY: number): Vec2;
   /** Opens the text of a shape for typing right away. */
   startEditing(id: string): void;
-  /** The pointer moved over the board (world point) or left it (null). */
-  setPointer(world: Vec2 | null): void;
+  /**
+   * The pointer moved over the board (its page position) or left it (null). The editor
+   * keeps the point to move it with the camera while the pointer stands still.
+   */
+  setPointer(position: { clientX: number; clientY: number } | null): void;
   /** A pointer gesture started or ended. */
   setInteracting(interacting: boolean): void;
   /** Copies the selection to the board's own clipboard only. */
@@ -86,7 +89,7 @@ export class BoardListeners {
     // Where the pointer is: pasted content lands there.
     this.listen(stage, 'pointermove', (event) => {
       this.inside = true;
-      host.setPointer(host.clientToWorld(event.clientX, event.clientY));
+      host.setPointer(event);
     });
     this.listen(stage, 'pointerleave', () => {
       this.inside = false;

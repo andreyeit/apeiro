@@ -36,6 +36,20 @@ export function textSizing(
   return element.type === 'text' ? (block?.sizing ?? 'fixed') : 'fixed';
 }
 
+/**
+ * The block as `element` lays it out. A text box that follows its text (`auto-width`,
+ * `auto-height`) has nothing to fit its text into: `autoFit` and `autoGrow` are ignored
+ * there. (With `autoGrow` its text would shrink to a share of its own box, and again after
+ * every refit.)
+ */
+export function laidOutBlock(element: ShapeElement, block: TextBlock): TextBlock {
+  if (!block.autoFit || textSizing(element, block) === 'fixed') return block;
+  const laidOut = { ...block };
+  delete laidOut.autoFit;
+  delete laidOut.autoGrow;
+  return laidOut;
+}
+
 /** Text of a shape that has none yet, styled for its kind (what typing into it starts with). */
 export function defaultTextBlock(type: ShapeKind): TextBlock {
   if (type === 'text')

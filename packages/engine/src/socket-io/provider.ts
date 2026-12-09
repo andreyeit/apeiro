@@ -9,6 +9,19 @@ import {
 import { roomBytes, type SocketRoomClientEvents, type SocketRoomServerEvents } from './protocol';
 
 export type SocketRoomStatus = 'connecting' | 'connected' | 'disconnected' | 'error' | 'destroyed';
+
+/**
+ * Shortest time between two Awareness messages of this client: changes made meanwhile go
+ * out together, the latest state with a delay (Awareness is encoded when sent). Pointers
+ * report up to 144 times a second; servers usually accept far fewer messages.
+ */
+const AWARENESS_INTERVAL_MS = 30;
+
+/** An update with nothing in it (what a peer that has everything gets). */
+function isEmptyUpdate(update: Uint8Array): boolean {
+  const { structs, ds } = Y.decodeUpdate(update);
+  return structs.length === 0 && ds.clients.size === 0;
+}
 export interface SocketRoomOptions {
   /** Optional external resources. Only resources created by this provider are destroyed. */
   document?: Y.Doc;
@@ -61,11 +74,13 @@ export function connectSocketRoom(
   let suspended: Record<string, unknown> | null = null;
   let generation = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let awarenessSentAt = -Infinity;
+  let awarenessTimer: ReturnType<typeof setTimeout> | undefined;
   let resolve!: () => void;
   let reject!: (error: Error) => void;
-  const whenSynced = new Promise<void>((yes, no) => {
-    resolve = yes;
-    reject = no;
+  const whenSynced = new Promise<void>((resolveSync, rejectSync) => {
+    resolve = resolveSync;
+    reject = rejectSync;
   });
   // An effect can be discarded before React has subscribed to this promise.
   void whenSynced.catch(() => undefined);
@@ -94,18 +109,34 @@ export function connectSocketRoom(
   const sendDocument = (update: Uint8Array, origin: unknown) => {
     if (joined && socket.connected && origin !== remote) socket.emit('apeiro:update', update);
   };
+  /** Sends this client's Awareness state as it is now. */
+  const flushAwareness = () => {
+    clearTimeout(awarenessTimer);
+    awarenessTimer = undefined;
+    if (!joined || !socket.connected) return;
+    awarenessSentAt = performance.now();
+    socket.emit('apeiro:awareness', encodeAwarenessUpdate(awareness, [document.clientID]));
+  };
   const sendAwareness = (
     { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
     origin: unknown,
   ) => {
     if (
-      joined &&
-      socket.connected &&
-      origin !== remote &&
-      [...added, ...updated, ...removed].includes(document.clientID)
-    ) {
-      socket.emit('apeiro:awareness', encodeAwarenessUpdate(awareness, [document.clientID]));
+      !joined ||
+      !socket.connected ||
+      origin === remote ||
+      ![...added, ...updated, ...removed].includes(document.clientID)
+    )
+      return;
+    // Leaving goes at once: the others must not keep a stale cursor.
+    if (awareness.getLocalState() === null) {
+      flushAwareness();
+      return;
     }
+    if (awarenessTimer !== undefined) return; // the pending message will carry this state
+    const wait = awarenessSentAt + AWARENESS_INTERVAL_MS - performance.now();
+    if (wait <= 0) flushAwareness();
+    else awarenessTimer = setTimeout(flushAwareness, wait);
   };
   const receiveDocument = (update: unknown) => {
     if (destroyed) return;
@@ -148,7 +179,8 @@ export function connectSocketRoom(
           return;
         }
         try {
-          Y.applyUpdate(document, roomBytes(snapshot.update), remote);
+          const roomState = roomBytes(snapshot.update);
+          Y.applyUpdate(document, roomState, remote);
           // Existing remote reservations get priority over this client's expired claims.
           // Local observers may adjust their state while the server snapshot is applied.
           const local = suspended ?? awareness.getLocalState();
@@ -157,12 +189,14 @@ export function connectSocketRoom(
           if (local !== null) awareness.setLocalState({ ...local, ...awareness.getLocalState() });
           suspended = null;
           joined = true;
-          // Include edits made offline or while the initial snapshot was in flight.
-          socket.emit('apeiro:update', Y.encodeStateAsUpdate(document));
+          // Edits made while the request was in flight: only what the room's snapshot lacks,
+          // not the whole document again (the request carried it already).
+          const missing = Y.encodeStateAsUpdate(document, Y.encodeStateVectorFromUpdate(roomState));
+          if (!isEmptyUpdate(missing)) socket.emit('apeiro:update', missing);
           const state = awareness.getLocalState();
+          awarenessSentAt = -Infinity; // the new connection gets this state at once
           if (state !== null) awareness.setLocalState(state); // Fresh clock after a disconnect.
-          else
-            socket.emit('apeiro:awareness', encodeAwarenessUpdate(awareness, [document.clientID]));
+          else flushAwareness();
           notify('connected');
           resolve();
         } catch (failure) {
@@ -175,6 +209,8 @@ export function connectSocketRoom(
     joined = false;
     generation++;
     clearTimeout(retry);
+    clearTimeout(awarenessTimer);
+    awarenessTimer = undefined;
     suspended = awareness.getLocalState() ?? suspended;
     awareness.setLocalState(null);
     forgetPeers();
@@ -188,6 +224,8 @@ export function connectSocketRoom(
     joined = false;
     generation++;
     clearTimeout(retry);
+    clearTimeout(awarenessTimer);
+    awarenessTimer = undefined;
     document.off('update', sendDocument);
     document.off('destroy', destroy);
     awareness.off('update', sendAwareness);

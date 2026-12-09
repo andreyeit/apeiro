@@ -1,6 +1,10 @@
 import type { BoardElement } from '@apeiro/core';
-import type { BoardCollaboration, BoardCollaborationConnection } from '@apeiro/editor';
-import type { PresenceAwareness, PresenceUser } from '../yjs/presence';
+import type {
+  BoardCollaboration,
+  BoardCollaborationConnection,
+  PresenceUser,
+} from '@apeiro/editor';
+import type { PresenceAwareness } from '../yjs/presence';
 import { configKey } from '../collaboration/key';
 
 /** Structural Y.Doc contract: importing React types does not require installing Yjs. */
@@ -46,11 +50,11 @@ export interface DocumentCollaborationOptions extends CollaborationSettings {
 
 export type CollaborationOptions = SocketCollaborationOptions | DocumentCollaborationOptions;
 
-interface Session {
-  options: CollaborationOptions;
-  apply(): void;
-}
-const sessions = new WeakMap<BoardCollaborationConnection, Session>();
+/** Applies new options to a live connection (`update`), by connection. */
+const updaters = new WeakMap<
+  BoardCollaborationConnection,
+  (options: CollaborationOptions) => void
+>();
 
 /** Normalize plain options without opening connections or importing optional dependencies. */
 export function collaborationAdapter(
@@ -104,29 +108,20 @@ export function collaborationAdapter(
           active = false;
           offDestroy();
           inner?.destroy();
-          sessions.delete(connection);
+          updaters.delete(connection);
         },
       };
       const offDestroy = board.on('destroy', connection.destroy);
+      // A connection can be discarded before its owner subscribes to initial sync.
       void Promise.resolve(connection.ready).catch(() => undefined);
-      sessions.set(connection, {
-        get options() {
-          return live;
-        },
-        set options(next) {
-          live = next;
-        },
-        apply() {
-          if (inner && factory) factory(live).update?.(inner);
-        },
+      updaters.set(connection, (next) => {
+        live = next;
+        if (inner && factory) factory(live).update?.(inner);
       });
       return connection;
     },
     update(connection) {
-      const session = sessions.get(connection);
-      if (!session) return;
-      session.options = options;
-      session.apply();
+      updaters.get(connection)?.(options);
     },
   };
 }

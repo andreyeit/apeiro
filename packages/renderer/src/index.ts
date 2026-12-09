@@ -15,6 +15,7 @@ export type { MediaPassOptions } from './media/media-pass';
 export { CanvasSize, MAX_PIXEL_RATIO, type CanvasMetrics } from './canvas-size';
 export { ColorTheme } from './color-theme';
 export { CanvasFontMeasurer, cssFont } from './text/font';
+export { loadGoogleFonts } from './text/google-fonts';
 export {
   DEFAULT_AUDIO_STYLE,
   drawAudioWidget,

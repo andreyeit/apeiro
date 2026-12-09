@@ -50,6 +50,8 @@ export function render(
   root: HTMLElement,
   block: TextBlock,
   drawnColor: (color: number) => number = (color) => color,
+  /** Width of a list marker at the block's font size, as the board lays it out. */
+  markerWidth: (marker: string) => number = (marker) => marker.length * block.fontSize * 0.6,
 ): void {
   root.replaceChildren();
   const paragraphs = splitParagraphs(block.runs);
@@ -64,7 +66,7 @@ export function render(
       if (style.indent) paragraph.dataset.indent = String(style.indent);
       paragraph.dataset.marker = markers[index] ?? '';
       paragraph.style.paddingLeft = scaled(indent);
-      paragraph.style.setProperty('--mw', scaled(indent));
+      paragraph.style.setProperty('--mt', scaled(markerWidth(paragraph.dataset.marker)));
       const first = runs[0];
       const markerColor = first?.color ?? (first?.link ? LINK_COLOR : block.color);
       paragraph.style.setProperty('--mc', cssColor(drawnColor(markerColor)));

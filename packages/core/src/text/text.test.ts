@@ -5,9 +5,12 @@ import {
   commonStyle,
   createTextElement,
   defaultTextBlock,
+  FONT_FAMILIES,
   fitTextPatch,
   fontFamily,
   fontIndex,
+  fontVariant,
+  googleFontsUrl,
   graphemes,
   hasMixedSizes,
   hasStyle,
@@ -31,6 +34,7 @@ import {
   stepFontSize,
   stepTextSize,
   textBlock,
+  textVariants,
   toggleList,
   toggleStyle,
   withFont,
@@ -214,6 +218,36 @@ describe('text boxes and sizes', () => {
     expect(fontIndex('mono')).toBe(3);
     expect(fontIndex('missing')).toBe(0);
     expect(fontFamily(undefined).id).toBe('geist');
+  });
+
+  test('fonts come from Google Fonts, Geist first: the default', () => {
+    expect(FONT_FAMILIES[0]).toMatchObject({ id: 'geist', webFont: 'Geist' });
+    for (const family of FONT_FAMILIES) {
+      expect(family.css.replaceAll('"', '').startsWith(`${family.webFont},`)).toBe(true);
+      expect(family.googleFont.startsWith(`${family.webFont}:`)).toBe(true);
+    }
+    expect(googleFontsUrl()).toBe(
+      'https://fonts.googleapis.com/css2?family=Geist:ital,wght@0,400;0,700;1,400;1,700' +
+        '&family=Inter:ital,wght@0,400;0,700;1,400;1,700' +
+        '&family=PT+Serif:ital,wght@0,400;0,700;1,400;1,700' +
+        '&family=JetBrains+Mono:ital,wght@0,400;0,700;1,400;1,700' +
+        '&family=Caveat:wght@400;700&display=swap',
+    );
+  });
+
+  test('the faces a block is drawn with', () => {
+    const mono = fontIndex('mono');
+    const styled: TextBlock = {
+      ...block('abc'),
+      runs: [{ text: 'a', bold: true }, { text: 'b', font: 'mono', italic: true }, { text: 'c' }],
+    };
+    expect(textVariants(styled)).toEqual(
+      new Set([fontVariant(), fontVariant(true), fontVariant(false, true, mono)]),
+    );
+    // In a block of another font, plain text (and list markers) use that font.
+    expect(textVariants({ ...block('a'), font: 'mono' })).toEqual(
+      new Set([fontVariant(false, false, mono)]),
+    );
   });
 });
 

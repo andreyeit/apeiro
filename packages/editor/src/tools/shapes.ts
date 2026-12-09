@@ -34,11 +34,11 @@ export const STICKY_STYLE = Object.freeze({
 });
 
 /**
- * New shapes look like the design's Canvas Block: white (color/background), a 1.5px border
+ * New shapes look like the design's Canvas Block: white (color/background), a 2px border
  * in color/foreground; rectangles are squares (as big as the circle). Corners, polygons'
  * too, are rounded by radius/sm (CORNER_RADIUS).
  */
-const BLOCK = { fill: hexColor('#ffffff'), stroke: hexColor('#18181b'), strokeWidth: 1.5 };
+const BLOCK = { fill: hexColor('#ffffff'), stroke: hexColor('#18181b'), strokeWidth: 2 };
 
 export const SHAPE_PRESETS = {
   rect: {

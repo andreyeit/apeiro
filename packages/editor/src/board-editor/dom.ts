@@ -38,6 +38,13 @@ export function createBoardDom(container: HTMLElement, options: { theme: string 
   stage.append(board, previewCanvas, overlayCanvas);
   const editorLayer = div('ap-editor-layer');
   root.append(stage, editorLayer);
+  // Neither can scroll (`overflow: clip`); where clip is missing, a browser may still
+  // scroll them to show a focused caret, moving the text off its box: undone at once.
+  for (const element of [root, editorLayer])
+    element.addEventListener('scroll', () => {
+      element.scrollLeft = 0;
+      element.scrollTop = 0;
+    });
   container.append(root);
   return { root, stage, canvas: board, previewCanvas, overlayCanvas, editorLayer };
 }

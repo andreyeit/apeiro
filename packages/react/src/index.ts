@@ -4,6 +4,7 @@ export {
   BoardProvider,
   type BoardOptions,
   type BoardProps,
+  type BoardErrorFallback,
   type BoardProviderProps,
   type BoardTheme,
   type BoardViewProps,

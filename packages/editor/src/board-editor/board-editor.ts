@@ -4,24 +4,30 @@ import {
   copyElements,
   createTextElement,
   defaultTextBlock,
+  fitTextPatch,
   History,
   isShape,
+  LAYOUT_ORIGIN,
   LINE_HEIGHT,
   measureTextBox,
   newId,
+  normalizeLineBreaks,
   pasteElements,
   Scene,
+  textVariants,
   validateElement,
   type BoardClipboard,
   type BoardElement,
   type Box,
+  type CameraChangeSource,
   type CameraOptions,
   type CameraState,
+  type ElementPatch,
   type ShapeElement,
   type UndoHistory,
   type Vec2,
 } from '@apeiro/core';
-import { createRenderer, type BoardRenderer } from '@apeiro/renderer';
+import { createRenderer, loadGoogleFonts, type BoardRenderer } from '@apeiro/renderer';
 import { exportFrame, renderImage, sceneOf, type ExportImageOptions } from '../export/export-image';
 import { attachControls, cropControls, type CropControls } from '../input/controls';
 import { AudioController } from '../media/audio-controller';
@@ -58,20 +64,24 @@ import { BoardListeners, type BoardListenerHost } from './board-listeners';
 import { createBoardDom, watchPixelRatio } from './dom';
 import {
   group,
+  type CameraAnimation,
   type CreateOptions,
   type EditorCamera,
   type EditorClipboard,
   type EditorElements,
   type EditorHistory,
+  type EditorPresence,
   type EditorPreview,
   type EditorSelection,
   type EditorText,
   type EditorTools,
   type ElementUpdate,
+  type PeerState,
   type ZoomTarget,
 } from './editor-groups';
 import { Emitter } from './emitter';
 import { HistoryProxy } from './history-proxy';
+import { PresenceTracker } from './presence';
 import { readSystemClipboard, writeSystemClipboard } from './system-clipboard';
 
 /** Edit guard of a read-only board: nothing may change. */
@@ -93,6 +103,12 @@ export interface BoardEditorOptions {
   snapping?: boolean;
   /** Animated zoom and pan (default true). */
   smoothCamera?: boolean;
+  /**
+   * Loads the text fonts (`FONT_FAMILIES`) from Google Fonts when mounted (default true).
+   * Turn it off to serve the files yourself (`@font-face` for each `webFont`), e.g. under
+   * a Content Security Policy that blocks Google; without them the fallbacks are drawn.
+   */
+  googleFonts?: boolean;
   /**
    * Where dropped or pasted images and audio are stored; returns their URL. By default
    * object URLs, which only this tab can open: on a shared board pass an upload to your
@@ -137,12 +153,15 @@ export type BoardEditorEvent =
   | 'gesture'
   | 'readOnly'
   | 'locks'
-  | 'preview';
+  | 'preview'
+  | 'presence'
+  | 'peerMotion'
+  | 'follow';
 
 /** The default text block of a `kind` of element holding `text` (line breaks normalized). */
 const textBlockOf = (kind: ShapeElement['type'], text: string) => ({
   ...defaultTextBlock(kind),
-  runs: [{ text: text.replace(/\r\n?/g, '\n') }],
+  runs: [{ text: normalizeLineBreaks(text) }],
 });
 
 /** Offset of a duplicate, and of each repeated paste at one place, in screen pixels. */
@@ -153,6 +172,8 @@ const MAX_PASTED_TEXT_WIDTH = 480;
 const MIN_PLACE = 8;
 /** Elements a draft would delete are outlined in this color during the preview. */
 const PREVIEW_REMOVE_COLOR = '#ef4444';
+/** Duration of `camera.animateTo` when none is given, in ms. */
+const CAMERA_ANIMATION_MS = 300;
 
 /** A board on the page: what `mount` created, until `unmount`. */
 interface Mounted {
@@ -191,6 +212,8 @@ export class BoardEditor {
   readonly clipboard: EditorClipboard;
   /** Proposed changes (e.g. an AI assistant's), shown to this user before they are made. */
   readonly preview: EditorPreview;
+  /** The other participants of a shared board, following one of them, hiding this pointer. */
+  readonly presence: EditorPresence;
 
   private readonly cameraModel: Camera;
   private readonly animator: CameraAnimator;
@@ -211,6 +234,21 @@ export class BoardEditor {
   private editingSnapshot: string | null = null;
   private themeName: BoardThemeName;
   private pointerWorld: Vec2 | null = null;
+  /** The pointer over the board in screen space: the camera moving under it moves `pointerWorld`. */
+  private pointerScreen: Vec2 | null = null;
+  /** Who made the latest camera change (`camera.source`). */
+  private cameraSource: CameraChangeSource = 'api';
+  private readonly peers = new PresenceTracker({
+    emit: (event) => this.emit(event),
+    showView: (view) => {
+      const camera = this.cameraModel;
+      if (camera.viewportWidth <= 0 || camera.viewportHeight <= 0) return;
+      this.animator.animateTo(camera.fitState(view, 0), { source: 'follow' });
+    },
+    stopFollowing: () => {
+      if (this.animator.source === 'follow') this.animator.stop();
+    },
+  });
   private clipboardData: BoardClipboard | null = null;
   private interacting = false;
   /** Last paste, so pasting the same data at the same place again steps aside. */
@@ -242,10 +280,10 @@ export class BoardEditor {
     this.historyProxy = new HistoryProxy(() => this.currentHistory);
     this.readOnlyMode = options.readOnly ?? false;
     if (this.readOnlyMode) this.applyGuard();
-    this.unsubscribeHistory = this.currentHistory.subscribe(() => this.emit('history'));
+    this.unsubscribeHistory = this.listenToHistory();
     this.disposers.push(() => this.unsubscribeHistory());
     this.disposers.push(
-      this.cameraModel.subscribe(() => this.emit('camera')),
+      this.cameraModel.subscribe((_, source) => this.cameraChanged(source)),
       // Elements removed (also by someone else) leave the selection.
       this.scene.subscribe((changes) => {
         if (changes.removed.length > 0 && !this.mounted) {
@@ -319,10 +357,19 @@ export class BoardEditor {
       },
     );
     const camera = this.cameraModel;
-    this.camera = group<EditorCamera, 'x' | 'y' | 'zoom'>(
-      { x: () => camera.x, y: () => camera.y, zoom: () => camera.zoom },
+    this.camera = group<EditorCamera, 'x' | 'y' | 'zoom' | 'source' | 'width' | 'height'>(
       {
+        x: () => camera.x,
+        y: () => camera.y,
+        zoom: () => camera.zoom,
+        source: () => this.cameraSource,
+        width: () => camera.viewportWidth,
+        height: () => camera.viewportHeight,
+      },
+      {
+        bounds: () => camera.viewportBounds(),
         set: (state) => this.setCamera(state),
+        animateTo: (state, animation) => this.animateCamera(state, animation),
         zoomTo: (target) => this.zoomTo(target),
         center: () => this.viewCenter(),
         clientToWorld: (clientX, clientY) => this.clientToWorld(clientX, clientY),
@@ -345,6 +392,20 @@ export class BoardEditor {
         show: (draft) => this.showPreview(draft),
         apply: () => this.applyPreview(),
         discard: () => this.discardPreview(),
+      },
+    );
+    const peers = this.peers;
+    this.presence = group<EditorPresence, 'peers' | 'following' | 'cursorHidden'>(
+      {
+        peers: () => peers.peers,
+        following: () => peers.following,
+        cursorHidden: () => peers.cursorHidden,
+      },
+      {
+        cursorOf: (clientId) => peers.cursorOf(clientId),
+        viewOf: (clientId) => peers.viewOf(clientId),
+        follow: (clientId) => peers.follow(clientId),
+        setCursorHidden: (hidden) => peers.setCursorHidden(hidden),
       },
     );
   }
@@ -376,6 +437,13 @@ export class BoardEditor {
     this.mounted?.overlay.request();
     this.emit('locks');
   };
+
+  /**
+   * Collaboration reports the other participants (all of them each time; an empty list when
+   * it disconnects). Fires `presence` when someone joined, left, renamed or selected, and
+   * `peerMotion` when a pointer or a view moved.
+   */
+  readonly setPeers = (peers: Iterable<PeerState>): void => this.peers.update(peers);
 
   /**
    * Makes the board read-only (a viewer) or editable again, e.g. when the user's role
@@ -461,8 +529,12 @@ export class BoardEditor {
     this.ownsHistory = !history;
     this.currentHistory = history ?? new History(this.scene);
     this.unsubscribeHistory();
-    this.unsubscribeHistory = this.currentHistory.subscribe(() => this.emit('history'));
+    this.unsubscribeHistory = this.listenToHistory();
     this.emit('history');
+  }
+
+  private listenToHistory(): () => void {
+    return this.currentHistory.subscribe(() => this.emit('history'));
   }
 
   /** On a read-only board only `select`, `hand` and `comment` (see `VIEW_TOOLS`). */
@@ -517,7 +589,8 @@ export class BoardEditor {
     this.lastSelectionSet = set;
     if (!changed) return;
     const next = [...set].filter((id) => this.scene.has(id));
-    if (next.length === previous.length && next.every((id, i) => id === previous[i])) return;
+    if (next.length === previous.length && next.every((id, index) => id === previous[index]))
+      return;
     this.selectionSnapshot = next;
     this.emit('selection');
   }
@@ -548,9 +621,52 @@ export class BoardEditor {
   private addElements(elements: readonly BoardElement[], select: boolean): void {
     if (this.readOnlyMode) return;
     this.scene.transact(() => {
-      for (const element of elements) this.scene.add(element);
+      for (const element of elements) {
+        const fit = this.textFit(element, {});
+        this.scene.add(fit ? ({ ...element, ...fit } as BoardElement) : element);
+      }
     });
     if (select) this.select(elements.map((element) => element.id));
+  }
+
+  /**
+   * What an auto-sized text box (`auto-width`, `auto-height`) needs to fit its text after
+   * `patch` changes its text, border or size, as the text editor and resize gestures refit
+   * it; null if nothing. Only when mounted: fitting measures with the renderer's fonts.
+   */
+  private textFit(element: BoardElement, patch: ElementPatch): ElementPatch | null {
+    const measurer = this.mounted?.renderer.measurer;
+    if (!measurer || element.type !== 'text' || !isShape(element)) return null;
+    const changes = Object.keys(patch);
+    if (
+      changes.length > 0 &&
+      !changes.some((key) => ['text', 'strokeWidth', 'width', 'height'].includes(key))
+    )
+      return null;
+    return fitTextPatch({ ...element, ...patch } as ShapeElement, measurer);
+  }
+
+  /**
+   * Fonts finished loading: text boxes that follow their text (`auto-width`, `auto-height`)
+   * fit it again, measured in them. Only text whose fonts all loaded: a box measured where
+   * they had (another participant) keeps its size meanwhile. Not an edit: shared, never an
+   * undo step, and a read-only board leaves the document alone.
+   */
+  private refitText(): void {
+    const renderer = this.mounted?.renderer;
+    if (!renderer || this.readOnlyMode) return;
+    const fits: Array<[string, ElementPatch]> = [];
+    for (const element of this.scene.all()) {
+      if (element.type !== 'text' || !isShape(element) || !element.text) continue;
+      const variants = [...textVariants(element.text)];
+      if (!variants.every((variant) => renderer.fontLoaded(variant))) continue;
+      const fit = fitTextPatch(element, renderer.measurer);
+      if (fit) fits.push([element.id, fit]);
+    }
+    if (fits.length === 0) return;
+    this.scene.transact(() => {
+      for (const [id, fit] of fits) this.scene.update(id, fit);
+    }, LAYOUT_ORIGIN);
   }
 
   private updateElements(ids: Iterable<string>, patch: ElementUpdate): void {
@@ -560,7 +676,10 @@ export class BoardEditor {
         const element = this.scene.get(id);
         if (!element) continue;
         const resolvedPatch = typeof patch === 'function' ? patch(element) : patch;
-        if (resolvedPatch) this.scene.update(id, resolvedPatch);
+        if (!resolvedPatch) continue;
+        // A new font size or font must not leave the text spilling out of its box.
+        const fit = this.textFit(element, resolvedPatch);
+        this.scene.update(id, fit ? { ...resolvedPatch, ...fit } : resolvedPatch);
       }
     });
     this.mounted?.overlay.request();
@@ -593,8 +712,8 @@ export class BoardEditor {
       maximum = Math.max(maximum, element.z);
     }
     this.scene.transact(() => {
-      elements.forEach((element, i) => {
-        const z = where === 'front' ? maximum + 1 + i : minimum - elements.length + i;
+      elements.forEach((element, index) => {
+        const z = where === 'front' ? maximum + 1 + index : minimum - elements.length + index;
         this.scene.update(element.id, { z });
       });
     });
@@ -613,12 +732,14 @@ export class BoardEditor {
     if (next) this.select(next);
   }
 
+  /** Center of the view on screen. */
+  private screenCenter(): Vec2 {
+    return { x: this.cameraModel.viewportWidth / 2, y: this.cameraModel.viewportHeight / 2 };
+  }
+
   /** Center of the view in world coordinates. */
   private viewCenter(): Vec2 {
-    return this.cameraModel.screenToWorld({
-      x: this.cameraModel.viewportWidth / 2,
-      y: this.cameraModel.viewportHeight / 2,
-    });
+    return this.cameraModel.screenToWorld(this.screenCenter());
   }
 
   private clientToWorld(clientX: number, clientY: number): Vec2 {
@@ -631,20 +752,39 @@ export class BoardEditor {
 
   private setCamera(state: Partial<CameraState>): void {
     this.animator.stop();
-    this.cameraModel.set(state);
+    this.cameraModel.set(state, 'api');
   }
 
-  private zoomTo(to: ZoomTarget): void {
-    const center = {
-      x: this.cameraModel.viewportWidth / 2,
-      y: this.cameraModel.viewportHeight / 2,
-    };
-    if (to === 'in') this.animator.zoomAt(center, this.cameraModel.zoomStep);
-    else if (to === 'out') this.animator.zoomAt(center, 1 / this.cameraModel.zoomStep);
+  private animateCamera(state: Partial<CameraState>, animation: CameraAnimation = {}): void {
+    this.animator.animateTo(state, {
+      duration: animation.duration ?? CAMERA_ANIMATION_MS,
+      source: 'api',
+    });
+  }
+
+  /** `source`: the zoom keys of the board are the user's, a toolbar's call is the API's. */
+  private zoomTo(to: ZoomTarget, source: CameraChangeSource = 'api'): void {
+    const center = this.screenCenter();
+    if (to === 'in') this.animator.zoomAt(center, this.cameraModel.zoomStep, source);
+    else if (to === 'out') this.animator.zoomAt(center, 1 / this.cameraModel.zoomStep, source);
     else if (to === 'fit' || to === 'selection') {
       const bounds = to === 'fit' ? this.scene.bounds() : this.selectionBounds();
-      if (bounds) this.animator.fitBox(bounds, 96);
-    } else this.animator.zoomAt(center, (to === 'reset' ? 1 : to) / this.cameraModel.zoom);
+      if (bounds) this.animator.fitBox(bounds, 96, source);
+    } else this.animator.zoomAt(center, (to === 'reset' ? 1 : to) / this.cameraModel.zoom, source);
+  }
+
+  /**
+   * The camera moved or the view was resized: the pointer may be over another world point,
+   * and a move by the user or the API ends following.
+   */
+  private cameraChanged(source: CameraChangeSource): void {
+    this.cameraSource = source;
+    const screen = this.pointerScreen;
+    if (screen) this.pointerWorld = this.cameraModel.screenToWorld(screen);
+    if (source === 'user' || source === 'api') this.peers.endFollowing();
+    this.emit('camera');
+    if (screen) this.emit('pointer');
+    if (source === 'resize') this.peers.showFollowedView();
   }
 
   /** A sticky note or shape styled like its tool makes it, in one scene change (see `elements.create`). */
@@ -774,17 +914,14 @@ export class BoardEditor {
   private paste(data: BoardClipboard | null = this.clipboardData, at?: Vec2): string[] {
     if (!data || this.readOnlyMode) return [];
     this.mounted?.text.stop();
-    const target = at ?? this.pointerWorld ?? this.viewCenter();
+    const target = this.pasteTarget(at);
     const last = this.lastPaste;
     const again =
       last && last.data === data && Math.hypot(last.at.x - target.x, last.at.y - target.y) < 1e-6;
     const count = again ? last.count + 1 : 0;
     this.lastPaste = { data, at: target, count };
     const step = (PASTE_STEP_PX / this.cameraModel.zoom) * count;
-    const ids = pasteElements(this.scene, data, {
-      at: { x: target.x + step, y: target.y + step },
-      newId: (element) => newId(element.type === 'connector' ? 'c' : 's'),
-    });
+    const ids = pasteElements(this.scene, data, { at: { x: target.x + step, y: target.y + step } });
     this.select(ids);
     return ids;
   }
@@ -822,10 +959,7 @@ export class BoardEditor {
     const step = PASTE_STEP_PX / this.cameraModel.zoom;
     const data = copyElements(this.scene, this.selectionSnapshot);
     if (!data) return [];
-    const ids = pasteElements(this.scene, data, {
-      offset: { x: step, y: step },
-      newId: (element) => newId(element.type === 'connector' ? 'c' : 's'),
-    });
+    const ids = pasteElements(this.scene, data, { offset: { x: step, y: step } });
     this.select(ids);
     return ids;
   }
@@ -837,7 +971,7 @@ export class BoardEditor {
   private pasteText(text: string, at?: Vec2): string | null {
     if (this.readOnlyMode) return null;
     this.mounted?.text.stop();
-    const target = at ?? this.pointerWorld ?? this.viewCenter();
+    const target = this.pasteTarget(at);
     const block = textBlockOf('text', text);
     let element = createTextElement(newId('t'), target, this.scene.maxZ() + 1, undefined, block);
     const measurer = this.mounted?.renderer.measurer;
@@ -858,6 +992,11 @@ export class BoardEditor {
     this.scene.add(element);
     this.select([element.id]);
     return element.id;
+  }
+
+  /** Where a paste goes: `at`, else under the pointer while it is over the board, else the view's center. */
+  private pasteTarget(at: Vec2 | undefined): Vec2 {
+    return at ?? this.pointerWorld ?? this.viewCenter();
   }
 
   /** Copies the selection without touching the system clipboard. */
@@ -917,6 +1056,8 @@ export class BoardEditor {
     const colors = this.themeColors();
     // The grid only when asked for.
     const grid = gridBackdrop(options.grid ? this.grid : 'none', colors);
+    // The fonts, also when not mounted: the image waits for the faces its text uses.
+    if (this.googleFonts) await loadGoogleFonts();
     return renderImage(
       ids ? sceneOf(this.scene, ids) : this.scene,
       frame,
@@ -925,7 +1066,7 @@ export class BoardEditor {
           options.background === 'transparent' ? 0 : (options.background ?? colors.background),
         gridColor: grid.gridColor,
         gridStyle: this.grid === 'none' ? 'dots' : this.grid,
-        ...(this.options.mediaOrigins ? { mediaOrigins: this.options.mediaOrigins } : {}),
+        ...this.mediaOrigins,
         colorTheme: colors.colorTheme,
         keepTypes: THEME_KEEP_TYPES,
         audio: colors.audio,
@@ -1024,9 +1165,7 @@ export class BoardEditor {
         preserveDrawingBuffer: this.options.preserveDrawingBuffer ?? false,
         background: this.themeColors().background,
         ...gridBackdrop(this.grid, this.themeColors()),
-        ...(this.options.mediaOrigins
-          ? { media: { allowedOrigins: this.options.mediaOrigins } }
-          : {}),
+        ...(this.options.mediaOrigins && { media: { allowedOrigins: this.options.mediaOrigins } }),
       });
     } catch (error) {
       root.remove();
@@ -1043,6 +1182,8 @@ export class BoardEditor {
     overlay.readOnly = this.readOnlyMode;
     overlay.selection = this.pendingSelection;
     disposers.push(renderer.onAfterRender(() => overlay.draw()));
+    disposers.push(renderer.onFontsChange(() => this.refitText()));
+    if (this.googleFonts) void loadGoogleFonts();
     const text = new TextEditor(
       editorLayer,
       this.scene,
@@ -1059,7 +1200,7 @@ export class BoardEditor {
     );
     const preview = new PreviewCanvas(previewCanvas, this.cameraModel, this.themeColors(), {
       backend: renderer.backend,
-      ...(this.options.mediaOrigins ? { mediaOrigins: this.options.mediaOrigins } : {}),
+      ...this.mediaOrigins,
       onError: (error) => this.reportError(error),
     });
     const crop = cropControls();
@@ -1079,6 +1220,7 @@ export class BoardEditor {
       this.syncSelection();
       this.syncEditing();
     };
+    overlay.onSelect = () => this.syncSelection();
     // While text is edited the board shows just its outline: no handles over the typing.
     text.onStart = (id) => {
       this.select([id]);
@@ -1117,7 +1259,7 @@ export class BoardEditor {
         audio,
         place: (kind, at, box) => void this.place(kind, box ? { at, box } : { at }),
         addComment: (at) => this.options.onComment?.(at),
-        zoom: (to) => this.zoomTo(to),
+        zoom: (to) => this.zoomTo(to, 'user'),
         snapping: this.options.snapping ?? true,
         readOnly: () => this.readOnlyMode,
         isLocked: this.isElementLocked,
@@ -1165,8 +1307,18 @@ export class BoardEditor {
       isCurrentMount: () => this.mounted === mounted,
       clientToWorld: (clientX, clientY) => this.clientToWorld(clientX, clientY),
       startEditing: (id) => mounted.text.start(id),
-      setPointer: (world) => {
-        this.pointerWorld = world;
+      setPointer: (position) => {
+        if (position) {
+          const rectangle = mounted.root.getBoundingClientRect();
+          this.pointerScreen = {
+            x: position.clientX - rectangle.left,
+            y: position.clientY - rectangle.top,
+          };
+          this.pointerWorld = this.cameraModel.screenToWorld(this.pointerScreen);
+        } else {
+          this.pointerScreen = null;
+          this.pointerWorld = null;
+        }
         this.emit('pointer');
       },
       setInteracting: (interacting) => this.setInteracting(interacting),
@@ -1192,6 +1344,7 @@ export class BoardEditor {
     this.mounted = null;
     mounted.dispose();
     this.pointerWorld = null;
+    this.pointerScreen = null;
     this.syncSelection();
     this.syncEditing();
     this.emit('mount');
@@ -1218,6 +1371,16 @@ export class BoardEditor {
   /** The board's grid option. */
   private get grid(): BoardGrid {
     return this.options.grid ?? 'lines';
+  }
+
+  /** The `googleFonts` option. */
+  private get googleFonts(): boolean {
+    return this.options.googleFonts ?? true;
+  }
+
+  /** The `mediaOrigins` option, to spread into the options of what loads media. */
+  private get mediaOrigins(): { mediaOrigins?: readonly string[] } {
+    return this.options.mediaOrigins ? { mediaOrigins: this.options.mediaOrigins } : {};
   }
 
   private themeColors(): BoardThemeColors {

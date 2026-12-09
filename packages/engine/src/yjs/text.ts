@@ -32,10 +32,10 @@ export function equal(first: unknown, second: unknown): boolean {
   if (Object.is(first, second)) return true;
   if (!first || !second || typeof first !== 'object' || typeof second !== 'object') return false;
   if (Array.isArray(first) !== Array.isArray(second)) return false;
-  const a = first as Record<string, unknown>;
-  const b = second as Record<string, unknown>;
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const key of keys) if (!equal(a[key], b[key])) return false;
+  const firstRecord = first as Record<string, unknown>;
+  const secondRecord = second as Record<string, unknown>;
+  const keys = new Set([...Object.keys(firstRecord), ...Object.keys(secondRecord)]);
+  for (const key of keys) if (!equal(firstRecord[key], secondRecord[key])) return false;
   return true;
 }
 

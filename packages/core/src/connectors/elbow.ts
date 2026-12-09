@@ -194,11 +194,11 @@ function segmentCrossesBox(segmentStart: Vec2, segmentEnd: Vec2, box: Box): bool
  * outlines they necessarily clip the box corner).
  */
 function routeCrossesEnds(points: Vec2[], startBox?: Box, endBox?: Box): boolean {
-  for (let i = 0; i + 1 < points.length; i++) {
-    const segmentStart = points[i]!;
-    const segmentEnd = points[i + 1]!;
-    if (startBox && i > 0 && segmentCrossesBox(segmentStart, segmentEnd, startBox)) return true;
-    if (endBox && i < points.length - 2 && segmentCrossesBox(segmentStart, segmentEnd, endBox))
+  for (let index = 0; index + 1 < points.length; index++) {
+    const segmentStart = points[index]!;
+    const segmentEnd = points[index + 1]!;
+    if (startBox && index > 0 && segmentCrossesBox(segmentStart, segmentEnd, startBox)) return true;
+    if (endBox && index < points.length - 2 && segmentCrossesBox(segmentStart, segmentEnd, endBox))
       return true;
   }
   return false;
@@ -232,8 +232,9 @@ const MAX_OBSTACLES = 48;
 export function routeCrossesAny(points: Vec2[], boxes: Box[]): boolean {
   // Every segment counts here (a straight line is a single segment); only the connected
   // shapes get the exemption for the segments leaving/entering them.
-  for (let i = 0; i + 1 < points.length; i++) {
-    for (const box of boxes) if (segmentCrossesBox(points[i]!, points[i + 1]!, box)) return true;
+  for (let index = 0; index + 1 < points.length; index++) {
+    for (const box of boxes)
+      if (segmentCrossesBox(points[index]!, points[index + 1]!, box)) return true;
   }
   return false;
 }
@@ -261,8 +262,8 @@ function closestBoxes(boxes: Box[], paths: Vec2[][], limit: number): Box[] {
   const scored = boxes.map((box) => {
     let distance = Infinity;
     for (const path of paths)
-      for (let i = 0; i + 1 < path.length; i++)
-        distance = Math.min(distance, boxSegmentDistance(box, path[i]!, path[i + 1]!));
+      for (let index = 0; index + 1 < path.length; index++)
+        distance = Math.min(distance, boxSegmentDistance(box, path[index]!, path[index + 1]!));
     return { box, distance };
   });
   scored.sort((first, second) => first.distance - second.distance);

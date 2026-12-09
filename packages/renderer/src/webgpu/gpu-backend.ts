@@ -424,7 +424,7 @@ class WebGpuBackend implements RenderBackend, MediaTextures {
 
     if (frame.grid && state.drawGroup) {
       pass.setPipeline(state.core.grid);
-      for (let i = 0; i < frame.grid.levels.length; i++) {
+      for (let level = 0; level < frame.grid.levels.length; level++) {
         pass.setBindGroup(1, state.drawGroup, [offsets[next++]!]);
         pass.draw(3);
       }

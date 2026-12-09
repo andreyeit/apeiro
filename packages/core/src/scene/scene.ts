@@ -25,6 +25,12 @@ import { SpatialIndex, type SpatialIndexOptions } from '../geometry/spatial-inde
 export const HISTORY_ORIGIN = 'history';
 
 /**
+ * Origin of batches that keep elements in step with how they are drawn, not edits: text boxes
+ * refitted to a font that finished loading. Shared with collaborators, never an undo step.
+ */
+export const LAYOUT_ORIGIN = 'layout';
+
+/**
  * One batch of changes, emitted once per outermost `transact`.
  * Elements are immutable snapshots: an update replaces the object,
  * so consumers can compare by reference.

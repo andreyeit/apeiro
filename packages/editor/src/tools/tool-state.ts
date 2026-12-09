@@ -118,14 +118,14 @@ export interface ConnectorStyle {
   cornerRadius: number;
 }
 
-/** The design's connectors: 1.5px color/foreground, an open arrow, rounded bends. */
+/** The design's connectors: 2px color/foreground, an open arrow, rounded bends. */
 const CONNECTOR_STYLE: Readonly<ConnectorStyle> = Object.freeze({
   route: 'elbow',
   startCap: 'none',
   endCap: 'arrow',
   dash: 'solid',
   stroke: 0x18181bff,
-  strokeWidth: 1.5,
+  strokeWidth: 2,
   cornerRadius: 8,
 });
 

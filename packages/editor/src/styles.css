@@ -29,9 +29,13 @@
 }
 
 /* --- Board: the GPU canvas, the 2D overlay above it and the DOM editor layer --- */
+/* The board and its editor layer clip, and can't scroll (`clip`, not just `hidden`): a
+   browser scrolls a hidden-overflow box to bring a focused caret into view, and the text
+   being typed would slide off its box on the board. */
 .ap-board {
   position: relative;
   overflow: hidden;
+  overflow: clip;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -74,6 +78,7 @@
   inset: 0;
   pointer-events: none;
   overflow: hidden;
+  overflow: clip;
   z-index: 1;
   user-select: text;
   -webkit-user-select: text;
@@ -133,15 +138,16 @@
 .ap-text-editor-input [data-u][data-s] {
   text-decoration: underline line-through;
 }
-/* Lists: the marker hangs in the indent, right-aligned against the text (as on the board). */
+/* Lists: the marker hangs in the indent, right-aligned against the text (as on the board):
+   pulled left by its own width (`--mt`, measured as the board measures it) and the gap.
+   Plain inline text, not an inline block: it sits on the line's baseline, and the line
+   can't break between it and the text ("1." or "•" and a letter stay together). After an
+   inline block a too-wide first word went to the next line, leaving the marker alone on a
+   line the board doesn't have, and the text grew out of its box. */
 .ap-text-editor-input [data-list]::before {
   content: attr(data-marker);
-  display: inline-block;
-  box-sizing: border-box;
-  width: var(--mw);
-  margin-left: calc(-1 * var(--mw));
+  margin-left: calc(-1 * (var(--mt) + var(--gap)));
   padding-right: var(--gap);
-  text-align: right;
   font-weight: 400;
   color: var(--mc);
   font-style: normal;
@@ -156,13 +162,19 @@
   text-decoration: underline line-through;
 }
 
-/* --- React: UI rendered over the board (`<Board>{children}</Board>`) --------- */
-.ap-ui {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 2;
-}
-.ap-ui > * {
-  pointer-events: auto;
+/* --- React: UI rendered over the board (`<Board>{children}</Board>`) ---------
+ * Your elements, so in the `apeiro` cascade layer: any CSS of yours that is not in a layer,
+ * or is in a later one (e.g. Tailwind utilities, when `apeiro` is declared first), overrides
+ * these defaults without !important. The board's own elements above stay unlayered: resets
+ * such as Tailwind's preflight must not undo them. */
+@layer apeiro {
+  .ap-ui {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .ap-ui > * {
+    pointer-events: auto;
+  }
 }

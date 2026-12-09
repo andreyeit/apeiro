@@ -227,10 +227,10 @@ export function attachControls(
       const factor = Math.exp(
         -event.deltaY * (event.deltaMode === 1 ? 0.05 : 0.01) * camera.wheelZoomSensitivity,
       );
-      animator.zoomAt(local(event), factor);
+      animator.zoomAt(local(event), factor, 'user');
     } else {
       const lineHeight = event.deltaMode === 1 ? 16 : 1; // lines → px
-      animator.panBy(-event.deltaX * lineHeight, -event.deltaY * lineHeight);
+      animator.panBy(-event.deltaX * lineHeight, -event.deltaY * lineHeight, 'user');
     }
   };
 
@@ -297,7 +297,7 @@ export function attachControls(
     if (mode.kind === 'pan') {
       const deltaX = point.x - mode.last.x;
       const deltaY = point.y - mode.last.y;
-      camera.panBy(deltaX, deltaY);
+      camera.panBy(deltaX, deltaY, 'user');
       // Smoothed velocity (px/s) for the fling on release.
       const elapsed = Math.max(1, event.timeStamp - mode.lastTime) / 1000;
       mode.velocityX = mode.velocityX * 0.6 + (deltaX / elapsed) * 0.4;
@@ -347,7 +347,7 @@ export function attachControls(
     else if (mode.kind === 'ink') finishInk(context, mode);
     else if (mode.kind === 'drag') finishClick(mode, point);
     else if (mode.kind === 'pan' && event.timeStamp - mode.lastTime < FLING_WINDOW_MS) {
-      animator.fling(mode.velocityX, mode.velocityY);
+      animator.fling(mode.velocityX, mode.velocityY, 'user');
     }
     endGesture();
     endGroup();

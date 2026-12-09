@@ -169,7 +169,7 @@ describe('selection ownership', () => {
   test('a joining client cannot steal an existing reservation with a lower claim clock', () => {
     const first = client();
     first.board.elements.add([rect('a')], { select: false });
-    for (let i = 0; i < 4; i++) {
+    for (let index = 0; index < 4; index++) {
       first.board.selection.set(['a']);
       first.board.selection.clear();
     }

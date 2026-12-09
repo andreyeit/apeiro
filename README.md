@@ -154,6 +154,7 @@ the component a new `key` to start over).
 | `backend`               | `'auto'`        | `'auto'`, `'webgpu'` or `'webgl'`                                          |
 | `snapping`              | `true`          | Show smart guides while moving or resizing                                 |
 | `smoothCamera`          | `true`          | Animate zoom and pan                                                       |
+| `googleFonts`           | `true`          | Load the text fonts from Google Fonts; see [Fonts](#fonts)                 |
 | `upload`                | object URLs     | `(file) => Promise<string>`; store imported images and audio               |
 | `mediaOrigins`          | `[]`            | Additional allowed origins for images and audio                            |
 | `openLink`              | new tab         | `(href) => void` for links in board text                                   |
@@ -200,17 +201,18 @@ commands are grouped by what they work on, bound and stable: pass them to `onCli
 directly. Commands that change the board do nothing on a read-only one, except
 `elements.load`, which can replace its content.
 
-| Group       | Commands                                                                                                              | State                                                          |
-| ----------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `tools`     | `activate(tool, { repeat })`, `setDefaults(kind, style)`, `getDefaults(kind)`, `register`                             | `current`                                                      |
-| `selection` | `set`, `clear`, `all`, `update(patch)`, `delete`, `reorder('front')`, `group`, `ungroup`                              | `ids`, `elements()`, `bounds()`                                |
-| `elements`  | `create(kind, { at, box, style, text, select })`, `createText`, `add`, `addFiles`, `update`, `remove`, `load`, `crop` | `getAll()`                                                     |
-| `text`      | `edit(id)`, `stop()`, `apply(command)`                                                                                | `editing`, `format`                                            |
-| `history`   | `undo`, `redo`, `batch(fn)`                                                                                           | `canUndo`, `canRedo`                                           |
-| `camera`    | `zoomTo('in' \| 'out' \| 'fit' \| 'selection' \| 'reset' \| zoom)`, `set({ x, y, zoom })`                             | `x`, `y`, `zoom`, `center()`, `clientToWorld`, `worldToScreen` |
-| `clipboard` | `copy`, `cut`, `paste({ at })`, `duplicate`                                                                           | `content`                                                      |
-| `preview`   | `show(draft)`, `apply`, `discard`                                                                                     | `draft`                                                        |
-|             | `exportImage({ scale, ids, area })` → PNG `Blob`, `setTheme`, `setReadOnly` (in React: the config), `on`              | `scene`, `theme`, `readOnly`                                   |
+| Group       | Commands                                                                                                                    | State                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `tools`     | `activate(tool, { repeat })`, `setDefaults(kind, style)`, `getDefaults(kind)`, `register`                                   | `current`                                                                                               |
+| `selection` | `set`, `clear`, `all`, `update(patch)`, `delete`, `reorder('front')`, `group`, `ungroup`                                    | `ids`, `elements()`, `bounds()`                                                                         |
+| `elements`  | `create(kind, { at, box, style, text, select })`, `createText`, `add`, `addFiles`, `update`, `remove`, `load`, `crop`       | `getAll()`                                                                                              |
+| `text`      | `edit(id)`, `stop()`, `apply(command)`                                                                                      | `editing`, `format`                                                                                     |
+| `history`   | `undo`, `redo`, `batch(fn)`                                                                                                 | `canUndo`, `canRedo`                                                                                    |
+| `camera`    | `zoomTo('in' \| 'out' \| 'fit' \| 'selection' \| 'reset' \| zoom)`, `set({ x, y, zoom })`, `animateTo(state, { duration })` | `x`, `y`, `zoom`, `source`, `width`, `height`, `bounds()`, `center()`, `clientToWorld`, `worldToScreen` |
+| `clipboard` | `copy`, `cut`, `paste({ at })`, `duplicate`                                                                                 | `content`                                                                                               |
+| `preview`   | `show(draft)`, `apply`, `discard`                                                                                           | `draft`                                                                                                 |
+| `presence`  | `follow(clientId)`, `setCursorHidden(hidden)`                                                                               | `peers`, `cursorOf(id)`, `viewOf(id)`, `following`, `cursorHidden`                                      |
+|             | `exportImage({ scale, ids, area })` → PNG `Blob`, `setTheme`, `setReadOnly` (in React: the config), `on`                    | `scene`, `theme`, `readOnly`                                                                            |
 
 `elements.create` makes a sticky or shape as its tool does, styled and labelled in one undo
 step: `board.elements.create('rect', { box, style: { fill: hexColor('#fde68a') }, text: 'Idea' })`.
@@ -221,6 +223,16 @@ Built-in tool names are `select`, `hand`, `connector`, `text`, `pen`, `eraser`, 
 `elements.load` replaces the entire board, validates elements and clears undo history; it is
 not undoable. `history.batch(fn)` combines scene changes into one undo step. A preview can
 show proposed `add`, `update` and `remove` changes before `preview.apply()` commits them.
+
+The `camera` event fires synchronously inside every camera change, also when the board's
+size changes. `camera.source` says who made the change, read in the listener: `'user'`
+(wheel, drag, pinch, zoom keys), `'api'` (`set`, `zoomTo`, `animateTo`), `'follow'`
+(following a participant) or `'resize'`. `camera.width` and `camera.height` are the view's
+size in CSS pixels, `camera.bounds()` the part of the board in view.
+`camera.animateTo({ x, y, zoom }, { duration: 400 })` moves to the same state as `set` in the
+given time (default 300 ms), eased in and out, with the zoom changing evenly in its
+logarithm. It runs even with `smoothCamera: false`; any other camera move takes over. While
+the camera moves under a still mouse, `board.pointer` follows and `pointer` fires.
 
 ## Hooks
 
@@ -237,6 +249,7 @@ Hooks return state and re-render only when what they return changes.
 | `useSelectionScreenBounds()`, `useElementScreenBounds(id)` | Boxes on screen                                                  |
 | `useTextEditing()`                                         | `{ id, format, bounds }`                                         |
 | `useFloating(box)`                                         | `{ ref, style }` next to a box                                   |
+| `usePeers()`                                               | Other participants: `{ clientId, user, selection }`              |
 | `useBoardChange(fn)`, `useBoardEvent(event, fn)`           | Callbacks, no re-rendering                                       |
 
 `useBoardState` tracks what the selector reads through its argument: `(board) =>
@@ -273,7 +286,16 @@ function TextToolbar() {
 Commands: `toggle` (bold, italic, underline, strike), `color`, `font`, `fontSize` (a number, or
 `'auto'`: the text fills its box, the default of stickies),
 `stepSize`, `list`, `indent`, `align`, `link` (`href: null` removes it). Keyboard
-shortcuts (Ctrl+B/I/U, Ctrl+Shift+X/7/8, Ctrl+Shift+< />, Tab) still work.
+shortcuts (Ctrl+B/I/U, Ctrl+Shift+X/7/8, Ctrl+Shift+< />, Tab) still work. `font` and
+sizes apply to the selection, or to the whole text with none (or all of it) selected.
+`fontSize: 'auto'` needs a box for the text to fill: show it when `format.canAutoSize`
+(not for a text box that follows its text). A size chosen is the size shown, also for text
+that was shrunk to fit its shape.
+
+Text boxes that follow their text (`sizing` `auto-width` or `auto-height`) keep fitting it
+whatever changes it: typing, `text.apply`, `elements.add` and `update` with a new size or
+font. To give one a width of your own, set `sizing: 'auto-height'` (or `'fixed'`) in the
+same update.
 
 ## Without React
 
@@ -309,7 +331,8 @@ storage or synchronization; they do not implement collaboration.
 
 By default imported images and audio use temporary object URLs. To restore them in another
 session or share them, supply `upload` to store files and return persistent URLs. Add any
-external media origins to `mediaOrigins` as needed.
+external media origins to `mediaOrigins` as needed. Files on the page's own origin are
+requested with its cookies (files behind your login work); other origins get no cookies.
 
 ## Collaboration with Yjs
 
@@ -419,9 +442,9 @@ Binding options:
 | `showPresence` | Draw remote cursors and selected bounds; default `true`                                      |
 | `onError`      | Reports invalid remote data, retaining the last valid scene; default `console.error`         |
 
-The returned binding exposes `document`, `peers`, `setUser(user)`, `setShowPresence(show)`,
-`subscribePresence(listener)` and `destroy()`. You can render your own participants UI
-from `peers`; `showPresence: false` turns off built-in drawing. With Awareness, selecting
+The returned binding exposes `document`, `setUser(user)`, `setShowPresence(show)` and
+`destroy()`. The participants are on the board, see [Participants](#participants);
+`showPresence: false` turns off the built-in cursors and selections. With Awareness, selecting
 an element reserves it for that participant: other clients cannot select, move, resize,
 edit or delete it, including through React props and undo/redo. Deselecting or removing
 the participant's Awareness state releases the reservation. Simultaneous claims resolve
@@ -445,6 +468,47 @@ selections use Awareness and are excluded from the persistent board content. `on
 still works for application notifications; collaboration subscribes directly to the scene.
 `elements.load` replaces shared content too, so use it only for an intentional shared reset.
 For images and audio, supply `upload` with persistent URLs accessible to participants.
+
+### Participants
+
+With Awareness, `board.presence` lists the other participants and lets this user follow
+one of them, the same with `bindYjs`, `yjs` or Socket.IO:
+
+```tsx
+import { useBoard, useBoardEvent, useBoardState, usePeers } from 'apeiro/react';
+
+function Participants() {
+  const board = useBoard();
+  const peers = usePeers(); // re-renders on join, leave, rename and selection only
+  const following = useBoardState((state) => state.presence.following);
+  return peers.map((peer) => (
+    <button
+      key={peer.clientId}
+      aria-pressed={following === peer.clientId}
+      onClick={() => board.presence.follow(following === peer.clientId ? null : peer.clientId)}
+    >
+      {peer.user.name}
+    </button>
+  ));
+}
+
+// Pointers move many times a second: read them in an event, not in React state.
+function CursorLog({ clientId }: { clientId: number }) {
+  useBoardEvent('peerMotion', (board) => console.log(board.presence.cursorOf(clientId)));
+  return null;
+}
+```
+
+`presence.peers` (event `presence`) holds each participant's `clientId`, `user` and
+`selection`; it stays the same array while they only move. `cursorOf(clientId)` and
+`viewOf(clientId)` (event `peerMotion`) are their pointer and the part of the board they see,
+in board coordinates. `follow(clientId)` makes the camera glide to show the whole of their
+view and keep it in sight; it ends (event `follow`, `following` back to `null`) when the user
+moves the camera, the camera is moved through the API, they leave, or `follow(null)`.
+`setCursorHidden(true)` hides this user's pointer from the others, e.g. while following.
+
+Presence is published at most about 30 times a second (selection changes and leaving the
+board at once); other participants' cursors glide between the points they receive.
 
 ### Socket.IO transport
 
@@ -505,9 +569,10 @@ const rooms = attachSocketRooms(io);
 ```
 
 The adapter exchanges document updates and Awareness and resynchronizes offline edits
-after Socket.IO reconnects. Disconnecting releases selection reservations; reconnecting
-starts with a fresh selection. Transient connection errors retry; rejected room access
-renders `errorFallback`.
+after Socket.IO reconnects, sending the server only what it lacks. Awareness messages of one
+client are sent at most every 30 ms, the latest state last; leaving is sent at once.
+Disconnecting releases selection reservations; reconnecting starts with a fresh selection.
+Transient connection errors retry; rejected room access renders `errorFallback`.
 
 `collaboration` accepts `url`, `roomId`, optional `document` / `awareness`, `socketOptions`
 (auth, path, transports and other Socket.IO options), `syncTimeout` (default 10000 ms),
@@ -552,11 +617,35 @@ are exported from `apeiro`. The public TypeScript types describe each element's 
 CSS custom properties on `.ap-board`: `--ap-accent`, `--ap-surface`, `--ap-foreground`,
 `--ap-border`, `--ap-muted`, `--ap-font`, `--ap-radius-sm`, `--ap-radius-md`, `--ap-shadow`.
 
+The defaults for your UI over the board (children of `<Board>`: they get the pointer, the
+empty space passes it to the board) are in the `apeiro` cascade layer, so your CSS overrides
+them without `!important`, e.g. Tailwind's `pointer-events-none` on an overlay that must not
+catch the pointer. Layers rank by their first declaration: with Tailwind v4, declare
+`apeiro` first so that utilities come after it:
+
+```css
+@layer apeiro;
+@import 'tailwindcss';
+```
+
 ## Fonts
 
 Board text can use Geist (the default), Inter, PT Serif, JetBrains Mono and Caveat
-(`FONT_FAMILIES`); offer them in your own text toolbar. Load the font files yourself
-(`@font-face`, e.g. from Google Fonts), otherwise the system fallbacks are drawn.
+(`FONT_FAMILIES`), all Google Fonts with Cyrillic; offer them in your own text toolbar.
+A mounted board loads them from Google Fonts itself, and only what its text uses: each
+font and style (bold, italic) is downloaded when text on the board first has it, from
+whoever it comes. Until it arrives the system fallback is drawn; then the text is redrawn,
+and text boxes that follow their text fit it again. A font or style chosen with `text.apply` that
+isn't downloaded yet applies once it is (2 seconds at most), so the text doesn't show the
+fallback first; `format` shows the choice meanwhile.
+That fit is shared with collaborators but is no undo step: its scene changes have the origin
+`LAYOUT_ORIGIN`.
+
+To serve the files yourself, or under a Content Security Policy without Google, create the
+board with `googleFonts: false` and declare `@font-face` rules for each family's `webFont`
+(regular, bold, italic, bold italic). `googleFontsUrl()` is the stylesheet the board loads,
+for a `<link>` in your HTML; `loadGoogleFonts()` adds it without mounting a board.
+
 `--ap-font` is the font of the board's own UI, not of its text.
 
 ## Development

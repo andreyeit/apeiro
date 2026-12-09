@@ -38,7 +38,7 @@ export class AutoPan {
     if (vector.x === 0 && vector.y === 0) return;
     const elapsed = this.lastFrameTime ? Math.min(now - this.lastFrameTime, 50) / 1000 : 1 / 60;
     this.lastFrameTime = now;
-    this.context.camera.panBy(-vector.x * elapsed, -vector.y * elapsed);
+    this.context.camera.panBy(-vector.x * elapsed, -vector.y * elapsed, 'user');
     this.onStep(pointer);
     this.frame = requestAnimationFrame(this.tick);
   };

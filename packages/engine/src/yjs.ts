@@ -2,4 +2,4 @@
 export { bindYjs } from './yjs/binding';
 export { yjs, type YjsCollaborationOptions } from './yjs/adapter';
 export type { YjsBinding, YjsOptions } from './yjs/binding';
-export type { BoardPresence, PresenceUser, PresenceAwareness } from './yjs/presence';
+export type { PresenceAwareness } from './yjs/presence';

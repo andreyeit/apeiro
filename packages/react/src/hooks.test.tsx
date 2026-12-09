@@ -14,6 +14,7 @@ import {
   useElement,
   useFloating,
   useHistory,
+  usePeers,
   useSelectedElements,
   useTextEditing,
   useTool,
@@ -314,6 +315,40 @@ describe('state hooks', () => {
     await act(async () => board.selection.set(['a']));
     await act(async () => void board.clipboard.copy());
     expect(clipboard).toEqual({ canCopy: true, canCut: true, canPaste: true, hasCopy: true });
+  });
+
+  test('usePeers re-renders when participants change, not when their pointers move', async () => {
+    let renders = 0;
+    let peers: unknown;
+    let following: number | null = null;
+    function Read() {
+      peers = usePeers();
+      following = useBoardState((board) => board.presence.following);
+      renders++;
+      return null;
+    }
+    const board = await provide(<Read />);
+    const alice = {
+      clientId: 7,
+      user: { name: 'Alice', color: '#ff0000' },
+      selection: [],
+      cursor: null,
+      view: { minX: 0, minY: 0, maxX: 100, maxY: 100 },
+    };
+    await act(async () => board.setPeers([alice]));
+    expect(peers).toEqual([{ clientId: 7, user: alice.user, selection: [] }]);
+    const listed = renders;
+    for (let step = 1; step <= 5; step++)
+      await act(async () => board.setPeers([{ ...alice, cursor: { x: step, y: step } }]));
+    expect(renders).toBe(listed);
+    expect(board.presence.cursorOf(7)).toEqual({ x: 5, y: 5 });
+    await act(async () => board.presence.follow(7));
+    expect(following).toBe(7);
+    await act(async () => board.setPeers([{ ...alice, selection: ['a'] }]));
+    expect((peers as Array<{ selection: string[] }>)[0]!.selection).toEqual(['a']);
+    await act(async () => board.setPeers([]));
+    expect(peers).toEqual([]);
+    expect(following).toBeNull();
   });
 
   test('useTextEditing is null while no text is edited', async () => {

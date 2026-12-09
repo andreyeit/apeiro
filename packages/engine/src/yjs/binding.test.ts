@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { BoardEditor } from '@apeiro/editor';
-import { textBlock, type ShapeElement } from '@apeiro/core';
+import { LAYOUT_ORIGIN, textBlock, type ShapeElement } from '@apeiro/core';
 import * as Y from 'yjs';
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awareness';
 import { bindYjs } from '../yjs';
@@ -162,6 +162,21 @@ describe('Yjs binding', () => {
     expect(first.board.scene.size).toBe(2);
   });
 
+  test('layout fixes are shared but never undone', () => {
+    const first = client();
+    const second = client();
+    link(first, second);
+    first.board.elements.add([rectangle('a')]);
+    first.board.scene.transact(() => first.board.scene.update('a', { width: 140 }), LAYOUT_ORIGIN);
+    expect(shape(second.board).width).toBe(140);
+    first.board.scene.update('a', { x: 30 });
+    first.board.history.undo();
+    expect(shape(first.board)).toMatchObject({ x: 0, width: 140 });
+    first.board.history.undo();
+    expect(first.board.scene.has('a')).toBe(false);
+    expect(first.board.history.canUndo).toBe(false);
+  });
+
   test('does not transmit computed connector routes or replace unchanged text snapshots', () => {
     const first = client();
     const second = client();
@@ -298,20 +313,20 @@ describe('Yjs binding', () => {
       awareness: firstAwareness,
       user: { name: 'Alice', color: '#ff0000' },
     });
-    const secondBinding = bindYjs(second, { document: secondDocument, awareness: secondAwareness });
+    bindYjs(second, { document: secondDocument, awareness: secondAwareness });
     applyAwarenessUpdate(
       secondAwareness,
       encodeAwarenessUpdate(firstAwareness, [firstDocument.clientID]),
       null,
     );
-    expect(secondBinding.peers[0]?.user.name).toBe('Alice');
+    expect(second.presence.peers[0]?.user.name).toBe('Alice');
     firstBinding.setUser({ name: 'Updated', color: '#000000' });
     applyAwarenessUpdate(
       secondAwareness,
       encodeAwarenessUpdate(firstAwareness, [firstDocument.clientID]),
       null,
     );
-    expect(secondBinding.peers[0]?.user.name).toBe('Updated');
+    expect(second.presence.peers[0]?.user.name).toBe('Updated');
     firstBinding.destroy();
     expect(firstAwareness.getLocalState()).toEqual({ application: 'keep' });
   });

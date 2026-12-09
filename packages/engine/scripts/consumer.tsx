@@ -11,8 +11,8 @@ import { socketIO, type SocketIOOptions } from 'apeiro/socket.io';
 import { attachSocketRooms, type SocketRoomsServer } from 'apeiro/socket.io/server';
 import type { Server } from 'socket.io';
 
-export function socketConsumer(io: Server) {
-  const server: SocketRoomsServer = attachSocketRooms(io, { authorize: () => true });
+export function socketConsumer(socketServer: Server) {
+  const server: SocketRoomsServer = attachSocketRooms(socketServer, { authorize: () => true });
   const options = {
     url: 'http://localhost:3001',
     roomId: 'example',

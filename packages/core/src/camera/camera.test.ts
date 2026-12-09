@@ -124,4 +124,66 @@ describe('CameraAnimator', () => {
     expect(camera.x).toBe(x);
     expect(animator.animating).toBe(false);
   });
+
+  test('reports who moved the camera, also for each animated step', () => {
+    const camera = new Camera();
+    const sources: string[] = [];
+    camera.subscribe((_, source) => sources.push(source));
+    camera.setViewport(100, 100);
+    camera.set({ x: 5 });
+    camera.panBy(1, 0, 'user');
+    const { scheduler, run } = manualScheduler();
+    const animator = new CameraAnimator(camera, { scheduler });
+    animator.enabled = true;
+    animator.zoomAt({ x: 0, y: 0 }, 2, 'user');
+    expect(animator.source).toBe('user');
+    run(200);
+    expect(animator.source).toBeNull();
+    expect(sources.slice(0, 3)).toEqual(['resize', 'api', 'user']);
+    expect(new Set(sources.slice(3))).toEqual(new Set(['user']));
+  });
+
+  test('moves in a fixed time, zooming evenly in the logarithm', () => {
+    const camera = new Camera();
+    camera.setViewport(100, 100);
+    const { scheduler, run, idle } = manualScheduler();
+    const animator = new CameraAnimator(camera, { scheduler });
+    const sources = new Set<string>();
+    camera.subscribe((_, source) => sources.add(source));
+    // Runs although the smooth camera is off: the duration was asked for.
+    animator.animateTo({ x: 950, y: 950, zoom: 4 }, { duration: 160 });
+    run(5); // 80 ms: halfway in time, and the ease is symmetric
+    expect(camera.zoom).toBeCloseTo(2, 6);
+    const center = camera.screenToWorld({ x: 50, y: 50 });
+    expect(center.x).toBeCloseTo((50 + 962.5) / 2, 6);
+    run(5);
+    expect(idle()).toBe(true);
+    expect(camera.getState()).toEqual({ x: 950, y: 950, zoom: 4 });
+    expect(sources).toEqual(new Set(['api']));
+  });
+
+  test('a zoom beyond the limits stays centered where it was asked', () => {
+    const camera = new Camera({ maxZoom: 2 });
+    camera.setViewport(100, 100);
+    const { scheduler, run } = manualScheduler();
+    const animator = new CameraAnimator(camera, { scheduler });
+    // Centered on (100, 100) at zoom 10.
+    animator.animateTo({ x: 95, y: 95, zoom: 10 }, { duration: 32 });
+    run(5);
+    expect(camera.zoom).toBe(2);
+    expect(camera.screenToWorld({ x: 50, y: 50 })).toEqual({ x: 100, y: 100 });
+  });
+
+  test('a user request takes over a timed move', () => {
+    const camera = new Camera();
+    camera.setViewport(100, 100);
+    const { scheduler, run } = manualScheduler();
+    const animator = new CameraAnimator(camera, { scheduler });
+    animator.animateTo({ x: 1000 }, { duration: 1000, source: 'follow' });
+    run(2);
+    animator.panBy(10, 0, 'user');
+    expect(animator.animating).toBe(false);
+    run(100);
+    expect(camera.x).toBeLessThan(500);
+  });
 });

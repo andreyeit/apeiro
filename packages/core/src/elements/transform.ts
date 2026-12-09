@@ -151,7 +151,12 @@ function textAfterScale(
       element.width > 0 && element.height > 0
         ? Math.sqrt((width / element.width) * (height / element.height))
         : 1;
-    return Math.abs(scale - 1) < 1e-9 ? block : { ...block, fontSize: block.fontSize * scale };
+    if (Math.abs(scale - 1) < 1e-9) return block;
+    // Every size scales, the runs' own too: text sized from a selection grows with the box.
+    const runs = block.runs.some((run) => run.size !== undefined)
+      ? block.runs.map((run) => (run.size === undefined ? run : { ...run, size: run.size * scale }))
+      : block.runs;
+    return { ...block, fontSize: block.fontSize * scale, runs };
   }
   const sizing = block.sizing ?? 'fixed';
   if (sizing !== 'fixed' && Math.abs(height - element.height) > SIZE_EPSILON)

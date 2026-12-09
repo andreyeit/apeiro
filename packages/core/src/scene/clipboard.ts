@@ -1,7 +1,7 @@
 import { detachEnds } from '../connectors/connector';
 import type { ConnectorEnd } from '../connectors/types';
 import { isConnector, type BoardElement } from '../elements/element';
-import { newId } from '../elements/ids';
+import { newElementId, newId } from '../elements/ids';
 import { validateElement } from '../elements/validation';
 import type { Box } from '../geometry/box';
 import type { Vec2 } from '../geometry/vector';
@@ -64,7 +64,7 @@ export interface PasteOptions {
   offset?: Vec2;
   /** Centers the copy on this world point instead (wins over `offset`). */
   at?: Vec2;
-  /** New element id; the default makes random ids (see `newId`). */
+  /** New element id; the default makes random ids (see `newElementId`). */
   newId?: (original: BoardElement) => string;
 }
 
@@ -85,8 +85,7 @@ export function pasteElements(
         y: options.at.y - (bounds.minY + bounds.maxY) / 2,
       }
     : (options.offset ?? { x: 0, y: 0 });
-  const makeId =
-    options.newId ?? ((element: BoardElement) => newId(isConnector(element) ? 'c' : 's'));
+  const makeId = options.newId ?? newElementId;
 
   const ids = new Map<string, string>();
   for (const element of data.elements) ids.set(element.id, makeId(element));

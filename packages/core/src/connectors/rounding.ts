@@ -41,10 +41,10 @@ export function roundCornersWithArcs(
   if (points.length < 3 || cornerRadius <= 0) return { points, arcs: [] };
   const arcs: ConnectorArc[] = [];
   const rounded: Vec2[] = [points[0]!];
-  for (let i = 1; i + 1 < points.length; i++) {
-    const previous = points[i - 1]!;
-    const point = points[i]!;
-    const next = points[i + 1]!;
+  for (let index = 1; index + 1 < points.length; index++) {
+    const previous = points[index - 1]!;
+    const point = points[index]!;
+    const next = points[index + 1]!;
     const lengthIn = vectorLength(subtract(point, previous));
     const lengthOut = vectorLength(subtract(next, point));
     const directionIn = normalize(subtract(point, previous));

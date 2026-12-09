@@ -7,15 +7,15 @@ import { makeRectangle } from '../test-utils';
 function board(): Scene {
   const scene = new Scene();
   scene.transact(() => {
-    for (let i = 0; i < 1000; i++) {
-      scene.add(makeRectangle(`shape-${i}`, { x: i * 200, rotation: 0.3 }));
-      if (i === 0) continue;
+    for (let index = 0; index < 1000; index++) {
+      scene.add(makeRectangle(`shape-${index}`, { x: index * 200, rotation: 0.3 }));
+      if (index === 0) continue;
       scene.add({
-        id: `line-${i}`,
+        id: `line-${index}`,
         type: 'connector',
         z: 1,
-        start: { kind: 'element', id: `shape-${i - 1}` },
-        end: { kind: 'element', id: `shape-${i}` },
+        start: { kind: 'element', id: `shape-${index - 1}` },
+        end: { kind: 'element', id: `shape-${index}` },
         route: 'straight',
         stroke: 0x18181bff,
         strokeWidth: 2,
@@ -37,7 +37,7 @@ describe('Scene CPU workloads (one operation = 1000 shapes)', () => {
     await bench('1000 shapes', () => {
       fill = fill === 0 ? 0xffffffff : 0;
       scene.transact(() => {
-        for (let i = 0; i < 1000; i++) scene.update(`shape-${i}`, { fill });
+        for (let index = 0; index < 1000; index++) scene.update(`shape-${index}`, { fill });
       });
     }).run();
   });
@@ -46,13 +46,13 @@ describe('Scene CPU workloads (one operation = 1000 shapes)', () => {
     await bench('1000 shapes', () => {
       y = y === 0 ? 10 : 0;
       scene.transact(() => {
-        for (let i = 0; i < 1000; i++) scene.update(`shape-${i}`, { y });
+        for (let index = 0; index < 1000; index++) scene.update(`shape-${index}`, { y });
       });
     }).run();
   });
 
-  const shapes = Array.from({ length: 1000 }, (_, i) =>
-    makeRectangle(String(i), { rotation: i / 100 }),
+  const shapes = Array.from({ length: 1000 }, (_, index) =>
+    makeRectangle(String(index), { rotation: index / 100 }),
   );
   test('calculate rotated bounds', async ({ bench }) => {
     await bench('1000 shapes', () => {

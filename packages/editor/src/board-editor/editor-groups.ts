@@ -2,6 +2,7 @@ import type {
   BoardClipboard,
   BoardElement,
   Box,
+  CameraChangeSource,
   CameraState,
   ElementPatch,
   UndoHistory,
@@ -58,7 +59,10 @@ export interface EditorSelection {
   set(ids: Iterable<string>): void;
   all(): void;
   clear(): void;
-  /** Patches every selected element, one undo step. */
+  /**
+   * Patches every selected element, one undo step. An auto-sized text box refits a new
+   * text, size or font in the same step.
+   */
   update(patch: ElementUpdate): void;
   /** Deletes the selected elements with the connectors attached to them. */
   delete(): void;
@@ -96,11 +100,17 @@ export interface EditorElements {
   create(kind: PlaceKind, options?: CreateOptions): string | null;
   /** An empty text box at `at` (default: the middle of the view), opened for typing; `width` makes it wrap. */
   createText(options?: { at?: Vec2; width?: number }): string | null;
-  /** Adds elements as they are (one undo step) and selects them unless `select: false`. */
+  /**
+   * Adds elements as they are (one undo step; auto-sized text boxes fitted to their text)
+   * and selects them unless `select: false`.
+   */
   add(elements: readonly BoardElement[], options?: { select?: boolean }): void;
   /** Images and audio files placed around `at` (default: the middle of the view) and selected; resolves with their ids. */
   addFiles(files: Iterable<File>, options?: { at?: Vec2 }): Promise<string[]>;
-  /** Patches elements, one undo step; a function patch is called per element. */
+  /**
+   * Patches elements, one undo step; a function patch is called per element. An auto-sized
+   * text box refits a new text, size or font in the same step.
+   */
   update(ids: Iterable<string>, patch: ElementUpdate): void;
   /** Deletes elements with the connectors attached to them, one undo step. */
   remove(ids: Iterable<string>): void;
@@ -145,14 +155,41 @@ export interface EditorHistory {
   replace(history?: UndoHistory): void;
 }
 
+/** Options of `camera.animateTo`. */
+export interface CameraAnimation {
+  /** How long the move takes, in ms (default 300); 0 moves at once. */
+  duration?: number;
+}
+
 export interface EditorCamera {
-  /** World point at the board's top left corner (event `camera`). */
+  /**
+   * World point at the board's top left corner (event `camera`: fired synchronously inside
+   * every change, also when the board's size changes).
+   */
   readonly x: number;
   readonly y: number;
   /** Screen pixels per world unit: 1 is 100%. */
   readonly zoom: number;
+  /**
+   * Who made the latest change, read in a `camera` listener: `'user'` (wheel, drag, pinch,
+   * zoom keys), `'api'` (`set`, `zoomTo`, `animateTo`), `'follow'` (following a
+   * participant, see `presence.follow`) or `'resize'` (the board's size changed).
+   */
+  readonly source: CameraChangeSource;
+  /** Size of the view in CSS pixels (event `camera`); 0 while not mounted. */
+  readonly width: number;
+  readonly height: number;
+  /** The part of the board in view (world box). */
+  bounds(): Box;
   /** Moves the camera there at once (stops an animated zoom). */
   set(state: Partial<CameraState>): void;
+  /**
+   * Moves the camera to `state` (as in `set`) in `duration` ms, eased in and out: the
+   * middle of the view travels evenly and the zoom changes evenly in its logarithm (each
+   * doubling takes the same time). Runs even with `smoothCamera: false`; another camera
+   * move, by the user or the API, takes over.
+   */
+  animateTo(state: Partial<CameraState>, options?: CameraAnimation): void;
   /** `'in'`, `'out'`, `'fit'` (everything), `'selection'`, `'reset'` (100%) or a zoom; animated. */
   zoomTo(target: ZoomTarget): void;
   /** The middle of the view as a world point. */
@@ -184,6 +221,63 @@ export interface EditorClipboard {
   paste(options?: { at?: Vec2 }): Promise<string[]>;
   /** Copies of the selection next to it, selected, one undo step (Ctrl/⌘+D). */
   duplicate(): string[];
+}
+
+/** How a participant appears to the others: name, color (`#rrggbb`) and your own id. */
+export interface PresenceUser {
+  name: string;
+  /** CSS hex color, e.g. #2563eb. */
+  color: string;
+  id?: string;
+}
+
+/** Another participant of a shared board (see `EditorPresence`). */
+export interface BoardPeer {
+  /** Their client in the collaboration (the Yjs Awareness client id). */
+  readonly clientId: number;
+  readonly user: PresenceUser;
+  /** The elements they have selected, reserved for them. */
+  readonly selection: readonly string[];
+}
+
+/** What a collaboration adapter reports about a participant (see `setPeers`). */
+export interface PeerState extends BoardPeer {
+  /** Their pointer on the board (world point); null while it is off the board or hidden. */
+  readonly cursor: Vec2 | null;
+  /** The part of the board they see (world box); null while their board isn't shown. */
+  readonly view: Box | null;
+}
+
+/**
+ * The other participants of a shared board, as a collaboration adapter (`apeiro/yjs`,
+ * `apeiro/socket.io`) reports them; empty without one.
+ */
+export interface EditorPresence {
+  /**
+   * The other participants (event `presence`): same array until someone joins, leaves,
+   * renames or selects. Their pointers and views moving don't change it (see `cursorOf`).
+   */
+  readonly peers: readonly BoardPeer[];
+  /**
+   * Where a participant's pointer is (world point), null when it is off the board, hidden
+   * or unknown. Changes with event `peerMotion`, which fires many times a second: read it
+   * there rather than re-rendering a component on every move.
+   */
+  cursorOf(clientId: number): Vec2 | null;
+  /** The part of the board a participant sees (world box), or null (event `peerMotion`). */
+  viewOf(clientId: number): Box | null;
+  /** The participant whose view the camera follows, or null (event `follow`). */
+  readonly following: number | null;
+  /**
+   * Follows a participant's view: the camera glides to show the whole of it and keeps it
+   * in sight as they move. It ends (event `follow` again, `following` null) when the user
+   * moves the camera, the camera is moved through the API, they leave, or `follow(null)`.
+   */
+  follow(clientId: number | null): void;
+  /** This user's pointer is hidden from the others (event `presence`). */
+  readonly cursorHidden: boolean;
+  /** Hides this user's pointer from the others (e.g. while following someone) or shows it again. */
+  setCursorHidden(hidden: boolean): void;
 }
 
 export interface EditorPreview {

@@ -7,6 +7,8 @@
  * paragraph's closing newline, as in Quill.
  */
 
+import { fontIndex } from './fonts';
+
 export interface TextRun {
   text: string;
   bold?: boolean;
@@ -70,6 +72,17 @@ export const fontVariant = (bold?: boolean, italic?: boolean, family = 0): FontV
 
 /** Font family index of a variant. */
 export const variantFamily = (variant: FontVariant): number => variant >> 2;
+
+/** Every face a block is drawn with: its runs' fonts and styles, and plain text in its font (list markers). */
+export function textVariants(block: TextBlock): Set<FontVariant> {
+  const family = fontIndex(block.font);
+  const variants = new Set([fontVariant(false, false, family)]);
+  for (const run of block.runs)
+    variants.add(
+      fontVariant(run.bold, run.italic, run.font === undefined ? family : fontIndex(run.font)),
+    );
+  return variants;
+}
 
 export const LINE_HEIGHT = 1.3;
 export const MIN_AUTOFIT_SIZE = 6;
@@ -166,25 +179,24 @@ export function listMarkers(block: TextBlock, count = paragraphCount(block.runs)
 
 const BREAK = /\r\n|\r|\n/g;
 
+/** `text` with every line break written as '\n' (the editor's), not '\r\n' or '\r'. */
+export const normalizeLineBreaks = (text: string): string => text.replace(/\r\n?/g, '\n');
+
+/** The text of `runs`, without styles. */
+export const runsText = (runs: readonly TextRun[]): string => runs.map((run) => run.text).join('');
+
 /** Number of paragraphs (line breaks + 1), counted the way layout splits them. */
 export function paragraphCount(runs: readonly TextRun[]): number {
-  return (
-    (runs
-      .map((run) => run.text)
-      .join('')
-      .match(BREAK)?.length ?? 0) + 1
-  );
+  return (runsText(runs).match(BREAK)?.length ?? 0) + 1;
 }
 
 /** Index of the paragraph containing the plain-text offset. */
 export function paragraphAt(runs: readonly TextRun[], offset: number): number {
-  const text = runs.map((run) => run.text).join('');
-  return text.slice(0, Math.max(0, offset)).match(BREAK)?.length ?? 0;
+  return runsText(runs).slice(0, Math.max(0, offset)).match(BREAK)?.length ?? 0;
 }
+
 /** Plain text of a block, e.g. for search or AI prompts. */
-export function plainText(block: TextBlock): string {
-  return block.runs.map((run) => run.text).join('');
-}
+export const plainText = (block: TextBlock): string => runsText(block.runs);
 
 export function textBlock(text: string, patch: Partial<TextBlock> = {}): TextBlock {
   return {

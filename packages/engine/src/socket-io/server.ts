@@ -31,7 +31,10 @@ interface Room {
 const channel = (roomId: string) => `apeiro:${roomId}`;
 
 /** Attach the protocol used by socketIO() to an existing Socket.IO server. */
-export function attachSocketRooms(io: Server, options: SocketRoomsOptions = {}): SocketRoomsServer {
+export function attachSocketRooms(
+  socketServer: Server,
+  options: SocketRoomsOptions = {},
+): SocketRoomsServer {
   const rooms = new Map<string, Room>();
   const loading = new Map<string, Promise<Room>>();
   const connections = new Set<() => void>();
@@ -62,7 +65,7 @@ export function attachSocketRooms(io: Server, options: SocketRoomsOptions = {}):
             'to' in origin &&
             typeof origin.to === 'function'
               ? (origin as Socket).to(channel(roomId))
-              : io.to(channel(roomId));
+              : socketServer.to(channel(roomId));
           target.emit('apeiro:update', update);
           try {
             Promise.resolve(options.onUpdate?.(roomId, update)).catch(report);
@@ -81,10 +84,12 @@ export function attachSocketRooms(io: Server, options: SocketRoomsOptions = {}):
             updated: number[];
             removed: number[];
           }) => {
-            io.to(channel(roomId)).emit(
-              'apeiro:awareness',
-              encodeAwarenessUpdate(awareness, [...added, ...updated, ...removed]),
-            );
+            socketServer
+              .to(channel(roomId))
+              .emit(
+                'apeiro:awareness',
+                encodeAwarenessUpdate(awareness, [...added, ...updated, ...removed]),
+              );
           },
         );
         rooms.set(roomId, room);
@@ -200,13 +205,13 @@ export function attachSocketRooms(io: Server, options: SocketRoomsOptions = {}):
     socket.on('apeiro:awareness', presence);
     socket.on('disconnect', cleanup);
   };
-  io.on('connection', connected);
+  socketServer.on('connection', connected);
   return {
     getDocument: (roomId) => rooms.get(roomId)?.document,
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      io.off('connection', connected);
+      socketServer.off('connection', connected);
       for (const cleanup of [...connections]) cleanup();
       for (const room of rooms.values()) {
         room.awareness.destroy();

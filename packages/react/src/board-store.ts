@@ -23,7 +23,8 @@ type GroupName =
   | 'history'
   | 'camera'
   | 'clipboard'
-  | 'preview';
+  | 'preview'
+  | 'presence';
 
 /**
  * Which state each public member of `BoardEditor` reads, for `useBoardState`'s dependency
@@ -37,6 +38,7 @@ const MEMBER_DEPENDENCIES: { readonly [K in Exclude<keyof BoardEditor, GroupName
     readOnly: ['readOnly'],
     isElementLocked: ['locks'],
     setLockedElements: null,
+    setPeers: null,
     isInteracting: ['gesture'],
     pointer: ['pointer'],
     renderer: ['mount'],
@@ -105,15 +107,29 @@ const GROUP_DEPENDENCIES: {
     x: ['camera'],
     y: ['camera'],
     zoom: ['camera'],
+    source: ['camera'],
+    width: ['camera'],
+    height: ['camera'],
+    bounds: ['camera'],
     center: ['camera', 'mount'],
     clientToWorld: ['camera', 'mount'],
     worldToScreen: ['camera', 'mount'],
     screenToWorld: ['camera', 'mount'],
     set: null,
+    animateTo: null,
     zoomTo: null,
   },
   clipboard: { content: ['clipboard'], copy: null, cut: null, paste: null, duplicate: null },
   preview: { draft: ['preview'], show: null, apply: null, discard: null },
+  presence: {
+    peers: ['presence'],
+    cursorOf: ['peerMotion'],
+    viewOf: ['peerMotion'],
+    following: ['follow'],
+    follow: null,
+    cursorHidden: ['presence'],
+    setCursorHidden: null,
+  },
 };
 
 const isGroup = (property: PropertyKey): property is GroupName =>
@@ -133,7 +149,11 @@ const ALL: ReadonlySet<Dependency> = new Set<Dependency>([
   'clipboard',
   'gesture',
   'readOnly',
+  'locks',
   'preview',
+  'presence',
+  'peerMotion',
+  'follow',
   'scene',
 ]);
 

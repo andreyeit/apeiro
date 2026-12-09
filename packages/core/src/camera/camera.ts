@@ -19,7 +19,13 @@ export interface CameraOptions {
   wheelZoomSensitivity?: number;
 }
 
-type Listener = (state: Readonly<CameraState>) => void;
+/**
+ * Who changed the camera: the user's input (wheel, drag, pinch, keys), the application
+ * through the API, following another participant, or a new size of the view.
+ */
+export type CameraChangeSource = 'user' | 'api' | 'follow' | 'resize';
+
+type Listener = (state: Readonly<CameraState>, source: CameraChangeSource) => void;
 
 /**
  * Maps between screen space (CSS pixels relative to the viewport) and world space.
@@ -72,10 +78,10 @@ export class Camera {
     if (width === this.width && height === this.height) return;
     this.width = width;
     this.height = height;
-    this.emit();
+    this.emit('resize');
   }
 
-  set(next: Partial<CameraState>): void {
+  set(next: Partial<CameraState>, source: CameraChangeSource = 'api'): void {
     const zoom = clamp(next.zoom ?? this.state.zoom, this.minZoom, this.maxZoom);
     const x = next.x ?? this.state.x;
     const y = next.y ?? this.state.y;
@@ -83,27 +89,33 @@ export class Camera {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(zoom)) return;
     if (x === this.state.x && y === this.state.y && zoom === this.state.zoom) return;
     this.state = { x, y, zoom };
-    this.emit();
+    this.emit(source);
   }
 
   /** Moves the view by a screen-space delta (e.g. a drag of the background). */
-  panBy(screenDeltaX: number, screenDeltaY: number): void {
-    this.set({
-      x: this.state.x - screenDeltaX / this.state.zoom,
-      y: this.state.y - screenDeltaY / this.state.zoom,
-    });
+  panBy(screenDeltaX: number, screenDeltaY: number, source: CameraChangeSource = 'api'): void {
+    this.set(
+      {
+        x: this.state.x - screenDeltaX / this.state.zoom,
+        y: this.state.y - screenDeltaY / this.state.zoom,
+      },
+      source,
+    );
   }
 
   /** Sets zoom while keeping the world point under `anchor` (screen space) fixed. */
-  zoomAt(anchor: Vec2, zoom: number): void {
+  zoomAt(anchor: Vec2, zoom: number, source: CameraChangeSource = 'api'): void {
     const target = clamp(zoom, this.minZoom, this.maxZoom);
     const world = this.screenToWorld(anchor);
-    this.set({ zoom: target, x: world.x - anchor.x / target, y: world.y - anchor.y / target });
+    this.set(
+      { zoom: target, x: world.x - anchor.x / target, y: world.y - anchor.y / target },
+      source,
+    );
   }
 
   /** Fits `box` into the viewport with `padding` screen pixels on each side. */
-  fitBox(box: Box, padding = 32): void {
-    this.set(this.fitState(box, padding));
+  fitBox(box: Box, padding = 32, source: CameraChangeSource = 'api'): void {
+    this.set(this.fitState(box, padding), source);
   }
 
   /** Camera state that fits `box` into the viewport, without applying it. */
@@ -146,13 +158,16 @@ export class Camera {
     };
   }
 
-  /** Subscribes to camera changes. Returns an unsubscribe function. */
+  /**
+   * Subscribes to camera changes, including a new viewport size (source `resize`); called
+   * synchronously inside `set`. Returns an unsubscribe function.
+   */
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  private emit(): void {
-    for (const listener of this.listeners) listener(this.state);
+  private emit(source: CameraChangeSource): void {
+    for (const listener of this.listeners) listener(this.state, source);
   }
 }

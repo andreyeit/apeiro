@@ -2,6 +2,7 @@ import type { BoardElement, Box, SceneChanges } from '@apeiro/core';
 import type {
   BoardEditor,
   BoardEditorEvent,
+  BoardPeer,
   BoardThemeName,
   NormalizedDraft,
   TextFormatState,
@@ -47,7 +48,8 @@ function shallowEqual(first: unknown, second: unknown): boolean {
   if (Array.isArray(first) || Array.isArray(second)) {
     if (!Array.isArray(first) || !Array.isArray(second) || first.length !== second.length)
       return false;
-    for (let i = 0; i < first.length; i++) if (!Object.is(first[i], second[i])) return false;
+    for (let index = 0; index < first.length; index++)
+      if (!Object.is(first[index], second[index])) return false;
     return true;
   }
   if (!isPlainObject(first) || !isPlainObject(second)) return false;
@@ -75,6 +77,13 @@ function useStoreValue<T>(subscribe: Subscribe, select: () => T, isEqual: Equal<
   };
   return useSyncExternalStore(subscribe, get, get);
 }
+
+/** One unsubscribe function for several subscriptions. */
+const unsubscribeAll =
+  (...unsubscribes: Array<() => void>) =>
+  (): void => {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  };
 
 /** The editor of the surrounding board and its store. */
 function useStore(): [BoardEditor, BoardStore] {
@@ -277,19 +286,16 @@ export function useSelectedIds(): readonly string[] {
 function useSelectionWatch(store: BoardStore, onSelectionChange?: () => void): Subscribe {
   return useCallback(
     (onChange) => {
-      const offSelection = store.on('selection', () => {
+      const changed = () => {
         onSelectionChange?.();
         onChange();
-      });
-      const offScene = store.onScene((changes: SceneChanges) => {
-        if (!touches(changes, idSet(store.editor.selection.ids))) return;
-        onSelectionChange?.();
-        onChange();
-      });
-      return () => {
-        offSelection();
-        offScene();
       };
+      return unsubscribeAll(
+        store.on('selection', changed),
+        store.onScene((changes: SceneChanges) => {
+          if (touches(changes, idSet(store.editor.selection.ids))) changed();
+        }),
+      );
     },
     [store, onSelectionChange],
   );
@@ -386,6 +392,17 @@ export function useBoardTheme(): BoardThemeName {
 }
 
 /**
+ * The other participants of a shared board (`board.presence.peers`): who they are and what
+ * they selected, for a list of participants or "who edits" labels. Re-renders when someone
+ * joins, leaves, renames or selects, not when their pointers move: read those with
+ * `board.presence.cursorOf(clientId)` in `useBoardEvent('peerMotion', …)`.
+ */
+export function usePeers(): readonly BoardPeer[] {
+  const [editor, store] = useStore();
+  return useStoreValue(useWatch(store, 'presence'), () => editor.presence.peers);
+}
+
+/**
  * Screen box of the selection relative to the board's box (CSS pixels), for placing a
  * floating toolbar above it (see `useFloating`); null without a selection. Follows pans,
  * zooms and edits.
@@ -408,12 +425,7 @@ export function useSelectionScreenBounds(): Box | null {
     (onChange) => {
       // Something may have changed between rendering and subscribing.
       world.valid = false;
-      const offSelection = selection(onChange);
-      const offView = store.watch(['camera', 'mount'], onChange);
-      return () => {
-        offSelection();
-        offView();
-      };
+      return unsubscribeAll(selection(onChange), store.watch(['camera', 'mount'], onChange));
     },
     [selection, store, world],
   );
@@ -447,14 +459,11 @@ function toScreen(editor: BoardEditor, bounds: Box): Box {
 export function useElementScreenBounds(id: string | null | undefined): Box | null {
   const [editor, store] = useStore();
   const subscribe = useCallback<Subscribe>(
-    (onChange) => {
-      const offElement = id ? store.onElement(id, onChange) : () => undefined;
-      const offView = store.watch(['camera', 'mount'], onChange);
-      return () => {
-        offElement();
-        offView();
-      };
-    },
+    (onChange) =>
+      unsubscribeAll(
+        id ? store.onElement(id, onChange) : () => undefined,
+        store.watch(['camera', 'mount'], onChange),
+      ),
     [store, id],
   );
   const compute = (): Box | null => {
@@ -554,14 +563,7 @@ export function useFloating(
       boardWidth: parent?.clientWidth ?? 0,
       boardHeight: parent?.clientHeight ?? 0,
     };
-    setSize((current) =>
-      current.width === next.width &&
-      current.height === next.height &&
-      current.boardWidth === next.boardWidth &&
-      current.boardHeight === next.boardHeight
-        ? current
-        : next,
-    );
+    setSize((current) => (shallowEqual(current, next) ? current : next));
   });
   if (!anchor) return { ref: setElement, style: { position: 'absolute', display: 'none' } };
   const { width, height, boardWidth, boardHeight } = size;

@@ -13,18 +13,15 @@ export interface SocketIOOptions
   onStatusChange?: (status: SocketRoomStatus, error: Error | null) => void;
 }
 
-interface Session {
-  options: SocketIOOptions;
-  adapter: BoardCollaboration;
-  binding: BoardCollaborationConnection;
-  provider: ReturnType<typeof connectSocketRoom>;
-}
-const sessions = new WeakMap<BoardCollaborationConnection, Session>();
+type SocketRoom = ReturnType<typeof connectSocketRoom>;
+
+/** Applies new options to a live connection (`update`), by connection. */
+const updaters = new WeakMap<BoardCollaborationConnection, (options: SocketIOOptions) => void>();
 
 /** Declarative, lifecycle-owned Socket.IO collaboration. Safe to create inline in React. */
 export function socketIO(options: SocketIOOptions): BoardCollaboration {
   const bindingOptions = (
-    provider: Session['provider'],
+    provider: SocketRoom,
     live: SocketIOOptions,
   ): YjsCollaborationOptions => ({
     ...live,
@@ -56,9 +53,8 @@ export function socketIO(options: SocketIOOptions): BoardCollaboration {
         },
       });
       let binding: BoardCollaborationConnection;
-      const adapter = yjs(bindingOptions(provider, options));
       try {
-        binding = adapter.connect(board, reportError);
+        binding = yjs(bindingOptions(provider, options)).connect(board, reportError);
       } catch (error) {
         provider.destroy();
         throw error;
@@ -84,22 +80,15 @@ export function socketIO(options: SocketIOOptions): BoardCollaboration {
           offDestroy();
           binding.destroy();
           provider.destroy();
-          sessions.delete(connection);
+          updaters.delete(connection);
         },
       };
       const offDestroy = board.on('destroy', connection.destroy);
       // A connection can be discarded before its owner subscribes to initial sync.
       void Promise.resolve(connection.ready).catch(() => undefined);
-      sessions.set(connection, {
-        get options() {
-          return live;
-        },
-        set options(next) {
-          live = next;
-        },
-        adapter,
-        binding,
-        provider,
+      updaters.set(connection, (next) => {
+        live = next;
+        yjs(bindingOptions(provider, next)).update?.(binding);
       });
       try {
         live.onStatusChange?.('connecting', null);
@@ -111,11 +100,7 @@ export function socketIO(options: SocketIOOptions): BoardCollaboration {
       return connection;
     },
     update(connection) {
-      const session = sessions.get(connection);
-      if (!session) return;
-      session.options = options;
-      session.adapter = yjs(bindingOptions(session.provider, options));
-      session.adapter.update?.(session.binding);
+      updaters.get(connection)?.(options);
     },
   };
 }

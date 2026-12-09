@@ -122,7 +122,6 @@ export async function renderImage(
   document.body.append(canvas);
   const camera = new Camera({ minZoom: 1e-9, maxZoom: 1e9 });
   try {
-    await document.fonts?.ready;
     const renderer = await createRenderer({
       // WebGL with a kept drawing buffer: the frame can be read back after drawing.
       backend: 'webgl',
@@ -138,6 +137,8 @@ export async function renderImage(
       ...(look.mediaOrigins ? { media: { allowedOrigins: look.mediaOrigins } } : {}),
     });
     try {
+      // The renderer asked for the faces the text uses: they are drawn, not the fallbacks.
+      await document.fonts?.ready;
       renderer.setColorTheme(look.colorTheme, look.keepTypes);
       renderer.setAudioStyle(look.audio);
       renderer.resize();

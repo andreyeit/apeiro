@@ -32,11 +32,11 @@ const REACT_ORIGIN = 'react';
 function equal(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
-  const a = Object.entries(left);
-  const b = Object.entries(right);
+  const leftEntries = Object.entries(left);
+  const rightEntries = Object.entries(right);
   return (
-    a.length === b.length &&
-    a.every(
+    leftEntries.length === rightEntries.length &&
+    leftEntries.every(
       ([key, value]) =>
         Object.hasOwn(right, key) && equal(value, (right as Record<string, unknown>)[key]),
     )

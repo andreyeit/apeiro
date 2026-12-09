@@ -17,12 +17,15 @@ export type {
   BoardEditorEvent,
   BoardEditorOptions,
   BoardDraft,
+  BoardPeer,
   BoardThemeName,
+  CameraAnimation,
   CreateOptions,
   EditorCamera,
   EditorClipboard,
   EditorElements,
   EditorHistory,
+  EditorPresence,
   EditorPreview,
   EditorSelection,
   EditorText,
@@ -32,11 +35,14 @@ export type {
   NormalizedDraft,
   Overlay,
   OverlayLayer,
+  PeerState,
+  PresenceUser,
   TextFormatCommand,
   TextFormatState,
   Uploader,
   ZoomTarget,
 } from '@apeiro/editor';
+export { loadGoogleFonts } from '@apeiro/renderer';
 export type { BackendKind, BoardRenderer, GridStyle } from '@apeiro/renderer';
 
 // Tools.
@@ -59,6 +65,7 @@ export type {
 // Elements: plain data.
 export {
   FONT_FAMILIES,
+  googleFontsUrl,
   hexColor,
   isConnector,
   isShape,
@@ -94,9 +101,10 @@ export type {
 } from '@apeiro/core';
 
 // The model behind the editor (`editor.scene`, the `history` option).
-export { History, Scene } from '@apeiro/core';
+export { History, LAYOUT_ORIGIN, Scene } from '@apeiro/core';
 export type {
   BoardClipboard,
+  CameraChangeSource,
   CameraOptions,
   CameraState,
   SceneChanges,

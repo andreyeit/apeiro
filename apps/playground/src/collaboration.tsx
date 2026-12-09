@@ -1,7 +1,16 @@
 import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { Tool } from 'apeiro';
-import { Board, useBoard, useHistory, useTool, Sticky, Rect } from 'apeiro/react';
+import type { BoardEditor, Tool } from 'apeiro';
+import {
+  Board,
+  useBoard,
+  useBoardState,
+  useHistory,
+  usePeers,
+  useTool,
+  Sticky,
+  Rect,
+} from 'apeiro/react';
 import type { CollaborationStatus } from 'apeiro/react';
 import 'apeiro/styles.css';
 import './collaboration.css';
@@ -65,6 +74,9 @@ function CollaborativeClient({ user, seed }: { user: (typeof users)[number]; see
           smoothCamera: false,
           onReady: (board) => {
             board.camera.set({ x: 0, y: 0, zoom: 1 });
+            // For checks from the console or a test driver: `__boards['Анна']`.
+            const debug = window as unknown as { __boards?: Record<string, BoardEditor> };
+            (debug.__boards ??= {})[user.name] = board;
           },
         }}
       >
@@ -93,6 +105,9 @@ function ClientBoard({
     destroyed: 'Отключён',
   };
   const { canUndo, canRedo } = useHistory();
+  const peers = usePeers();
+  const following = useBoardState((state) => state.presence.following);
+  const cursorHidden = useBoardState((state) => state.presence.cursorHidden);
 
   return (
     <>
@@ -113,6 +128,24 @@ function ClientBoard({
           Redo
         </button>
         <button onClick={() => board.camera.zoomTo('fit')}>Показать всё</button>
+        {peers.map((peer) => (
+          <button
+            key={peer.clientId}
+            aria-pressed={following === peer.clientId}
+            style={{ color: peer.user.color }}
+            onClick={() =>
+              board.presence.follow(following === peer.clientId ? null : peer.clientId)
+            }
+          >
+            Следить: {peer.user.name}
+          </button>
+        ))}
+        <button
+          aria-pressed={cursorHidden}
+          onClick={() => board.presence.setCursorHidden(!cursorHidden)}
+        >
+          Скрыть курсор
+        </button>
       </header>
       {seed && (
         <>

@@ -77,6 +77,35 @@ export function bindInstanceAttributes(gl: WebGL2RenderingContext, layout: Insta
   });
 }
 
+/** A vertex array that draws the unit quad once per instance of its own instance buffer. */
+export interface InstancedQuads {
+  vao: WebGLVertexArrayObject;
+  quad: WebGLBuffer;
+  instances: WebGLBuffer;
+}
+
+/** Creates the vertex array, unit quad and instance buffer of a pass whose instances are laid out as `layout`. */
+export function createInstancedQuads(
+  gl: WebGL2RenderingContext,
+  layout: InstanceLayout,
+): InstancedQuads {
+  const vao = gl.createVertexArray()!;
+  gl.bindVertexArray(vao);
+  const quad = createUnitQuad(gl);
+  const instances = gl.createBuffer()!;
+  gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+  bindInstanceAttributes(gl, layout);
+  gl.bindVertexArray(null);
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  return { vao, quad, instances };
+}
+
+export function deleteInstancedQuads(gl: WebGL2RenderingContext, quads: InstancedQuads): void {
+  gl.deleteVertexArray(quads.vao);
+  gl.deleteBuffer(quads.quad);
+  gl.deleteBuffer(quads.instances);
+}
+
 /** A growable GPU buffer of instances. */
 export interface InstanceBuffer {
   instances: WebGLBuffer;

@@ -1,18 +1,14 @@
 import {
+  LAYOUT_ORIGIN,
   validateElement,
   type BoardElement,
   type SceneChanges,
   type TextBlock,
 } from '@apeiro/core';
-import type { BoardEditor } from '@apeiro/editor';
+import type { BoardEditor, PresenceUser } from '@apeiro/editor';
 import * as Y from 'yjs';
 import { SharedHistory } from './history';
-import {
-  bindPresence,
-  type BoardPresence,
-  type PresenceUser,
-  type PresenceAwareness,
-} from './presence';
+import { bindPresence, type PresenceAwareness } from './presence';
 import { equal, readText, writeFields, writeText } from './text';
 
 export interface YjsOptions {
@@ -20,7 +16,7 @@ export interface YjsOptions {
   document: Y.Doc;
   /** Shared collection name. Use different names for boards in the same document. */
   name?: string;
-  /** Optional presence supplied by your provider. */
+  /** Optional presence supplied by your provider: the participants appear in `board.presence`. */
   awareness?: PresenceAwareness;
   user?: PresenceUser;
   /** Draw remote cursors and selected element bounds. Default true. */
@@ -31,11 +27,8 @@ export interface YjsOptions {
 
 export interface YjsBinding {
   readonly document: Y.Doc;
-  /** Current remote participants, including their cursors and selections. */
-  readonly peers: readonly BoardPresence[];
   setUser(user: PresenceUser): void;
   setShowPresence(show: boolean): void;
-  subscribePresence(listener: () => void): () => void;
   /** Disconnect, retain the visible content and restore a fresh local undo history. Idempotent. */
   destroy(): void;
 }
@@ -54,6 +47,8 @@ export function bindYjs(board: BoardEditor, options: YjsOptions): YjsBinding {
   const { document: sharedDocument } = options;
   const elements = sharedDocument.getMap<Y.Map<unknown>>(`${options.name ?? 'apeiro'}:elements`);
   const origin = {};
+  /** Shared changes that are not edits (`LAYOUT_ORIGIN`): the undo manager doesn't track them. */
+  const layoutOrigin = {};
   const report = options.onError ?? console.error;
   let destroyed = false;
 
@@ -104,7 +99,7 @@ export function bindYjs(board: BoardEditor, options: YjsOptions): YjsBinding {
   board.history.replace(history);
 
   const observe = (events: Y.YEvent<Y.Map<unknown>>[], transaction: Y.Transaction): void => {
-    if (transaction.origin === origin || destroyed) return;
+    if (transaction.origin === origin || transaction.origin === layoutOrigin || destroyed) return;
     const ids = new Set<string>();
     for (const event of events) {
       if (event.target === elements) for (const key of event.changes.keys.keys()) ids.add(key);
@@ -119,38 +114,42 @@ export function bindYjs(board: BoardEditor, options: YjsOptions): YjsBinding {
   elements.observeDeep(observe);
   const write = (changes: SceneChanges): void => {
     if (destroyed || changes.origin === 'remote') return;
-    sharedDocument.transact(() => {
-      // previous excludes connectors whose derived geometry alone was recomputed.
-      for (const [id, previous] of changes.previous) {
-        const next = board.scene.get(id);
-        if (!next) {
-          elements.delete(id);
-          continue;
-        }
-        let record = elements.get(id);
-        const replacement = !record || previous?.type !== next.type;
-        if (replacement) {
-          record = new Y.Map<unknown>();
-          elements.set(id, record);
-        }
-        const { text, ...fields } = next as BoardElement & {
-          text?: TextBlock;
-        };
-        const { text: previousText, ...previousFields } = (
-          replacement ? {} : (previous ?? {})
-        ) as Partial<BoardElement> & { text?: TextBlock };
-        writeFields(record!, fields, previousFields);
-        if (text && !equal(text, previousText)) {
-          let sharedText = record!.get('text');
-          if (!(sharedText instanceof Y.Map)) {
-            sharedText = new Y.Map<unknown>();
-            record!.set('text', sharedText);
+    const layout = changes.origin === LAYOUT_ORIGIN;
+    sharedDocument.transact(
+      () => {
+        // previous excludes connectors whose derived geometry alone was recomputed.
+        for (const [id, previous] of changes.previous) {
+          const next = board.scene.get(id);
+          if (!next) {
+            elements.delete(id);
+            continue;
           }
-          writeText(sharedText as Y.Map<unknown>, text, previousText);
-        } else if (!text && previousText) record!.delete('text');
-      }
-    }, origin);
-    history.record(changes.previous.keys());
+          let record = elements.get(id);
+          const replacement = !record || previous?.type !== next.type;
+          if (replacement) {
+            record = new Y.Map<unknown>();
+            elements.set(id, record);
+          }
+          const { text, ...fields } = next as BoardElement & {
+            text?: TextBlock;
+          };
+          const { text: previousText, ...previousFields } = (
+            replacement ? {} : (previous ?? {})
+          ) as Partial<BoardElement> & { text?: TextBlock };
+          writeFields(record!, fields, previousFields);
+          if (text && !equal(text, previousText)) {
+            let sharedText = record!.get('text');
+            if (!(sharedText instanceof Y.Map)) {
+              sharedText = new Y.Map<unknown>();
+              record!.set('text', sharedText);
+            }
+            writeText(sharedText as Y.Map<unknown>, text, previousText);
+          } else if (!text && previousText) record!.delete('text');
+        }
+      },
+      layout ? layoutOrigin : origin,
+    );
+    if (!layout) history.record(changes.previous.keys());
   };
   const unsubscribe = board.scene.subscribe(write);
   const presence = options.awareness
@@ -165,17 +164,11 @@ export function bindYjs(board: BoardEditor, options: YjsOptions): YjsBinding {
   const unsubscribePresence = presence?.subscribe(() => history.refresh());
   const binding: YjsBinding = {
     document: sharedDocument,
-    get peers() {
-      return presence?.peers ?? [];
-    },
     setUser(user) {
       presence?.setUser(user);
     },
     setShowPresence(show) {
       presence?.setVisible(show);
-    },
-    subscribePresence(listener) {
-      return presence?.subscribe(listener) ?? (() => undefined);
     },
     destroy() {
       if (destroyed) return;
