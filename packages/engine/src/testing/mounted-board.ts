@@ -19,6 +19,17 @@ export async function mountedBoard(options: BoardEditorOptions = {}) {
     pointerLeave() {
       stage.dispatchEvent(new PointerEvent('pointerleave'));
     },
+    /** The main button pressed and released at a page point. */
+    pointerDown(clientX: number, clientY: number) {
+      stage.dispatchEvent(
+        new PointerEvent('pointerdown', { clientX, clientY, button: 0, buttons: 1, bubbles: true }),
+      );
+    },
+    pointerUp(clientX: number, clientY: number) {
+      stage.dispatchEvent(
+        new PointerEvent('pointerup', { clientX, clientY, button: 0, buttons: 0, bubbles: true }),
+      );
+    },
     /** Scrolls the board with the wheel, which pans it. */
     wheel(deltaX: number, deltaY: number) {
       stage.dispatchEvent(new WheelEvent('wheel', { deltaX, deltaY, cancelable: true }));

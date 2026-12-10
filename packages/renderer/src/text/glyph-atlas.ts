@@ -38,22 +38,36 @@ export interface AtlasOptions {
 }
 
 const PADDING = 1; // texels between glyphs to avoid bleeding under linear filtering
+/**
+ * Share of the atlas a repack must leave free. With less, the next glyphs would fill it and
+ * repack it again soon: starting over is cheaper then.
+ */
+const REPACK_MIN_FREE = 1 / 8;
 
 /**
- * Glyph atlas filled on demand with shelf packing. Grows by doubling up to
- * `maxSize`; when full at max size it is cleared and `generation` changes,
- * so consumers know previously returned positions are stale.
+ * Glyph atlas filled on demand with shelf packing. Grows by doubling up to `maxSize`. When
+ * full at that size it keeps the glyphs drawn right now (`retain`), packed anew, and drops
+ * the rest (sizes and zoom levels no longer on screen); it is cleared only if those leave
+ * no room. Either way `generation` changes, so consumers know previously returned positions
+ * are stale.
  *
  * Rasterization is done by the caller: the atlas only stores bitmaps. That lets
  * the caller spread expensive rasterization over frames.
  */
 export class GlyphAtlas {
   readonly channels: 1 | 4;
+  /**
+   * Positions (`y * size + x`) of the glyphs drawn right now, asked for when the atlas is
+   * full: they are kept, copied rather than rasterized again, so text on screen doesn't
+   * vanish while it is rasterized anew. Without it a full atlas is cleared.
+   */
+  retain: (() => ReadonlySet<number>) | null = null;
   private readonly maxSize: number;
   private glyphs = new Map<string, AtlasGlyph>();
   private _size: number;
   private _data: Uint8Array;
   private _generation = 0;
+  private _resets = 0;
   private shelfX = 0;
   private shelfY = 0;
   private shelfHeight = 0;
@@ -76,6 +90,10 @@ export class GlyphAtlas {
   /** Changes whenever previously returned glyph positions become invalid. */
   get generation(): number {
     return this._generation;
+  }
+  /** How many times the atlas was cleared (a repack changes `generation` but keeps glyphs). */
+  get resets(): number {
+    return this._resets;
   }
   get glyphCount(): number {
     return this.glyphs.size;
@@ -132,8 +150,18 @@ export class GlyphAtlas {
     this._data.fill(0);
     this.shelfX = this.shelfY = this.shelfHeight = 0;
     this._generation++;
+    this._resets++;
     this.uploads = [];
     this.fullUpload = true;
+  }
+
+  /**
+   * Forgets the glyphs whose key matches, e.g. those of a face that just loaded (they were
+   * rasterized in the fallback). The others keep their positions; the space is reclaimed by
+   * the next repack.
+   */
+  drop(matches: (key: string) => boolean): void {
+    for (const key of this.glyphs.keys()) if (matches(key)) this.glyphs.delete(key);
   }
 
   /** Forces a full texture upload, e.g. after a lost WebGL context. */
@@ -161,13 +189,75 @@ export class GlyphAtlas {
     }
     if (this.shelfY + height + PADDING > this._size) {
       if (this._size < this.maxSize) this.grow();
-      else this.reset(); // full at max size: start over, consumers rebuild via `generation`
+      // Full at max size: keep what is drawn, else start over. Consumers rebuild via `generation`.
+      else if (!this.repack(height)) this.reset();
       return this.allocate(width, height);
     }
     const position = { x: this.shelfX, y: this.shelfY };
     this.shelfX += width + PADDING;
     this.shelfHeight = Math.max(this.shelfHeight, height);
     return position;
+  }
+
+  /**
+   * Packs the glyphs `retain` names into a fresh texture, copying their bitmaps, and drops the
+   * others. False (nothing changed) when there is no `retain`, or when the kept glyphs would
+   * not leave room for a glyph `height` high and `REPACK_MIN_FREE` of the atlas.
+   */
+  private repack(height: number): boolean {
+    const drawn = this.retain?.();
+    if (!drawn) return false;
+    const size = this._size;
+    const kept: Array<[string, AtlasGlyph]> = [];
+    const glyphs = new Map<string, AtlasGlyph>();
+    for (const entry of this.glyphs) {
+      const glyph = entry[1];
+      if (glyph.width === 0) glyphs.set(entry[0], glyph); // whitespace: takes no space
+      else if (drawn.has(glyph.y * size + glyph.x)) kept.push(entry);
+    }
+    // Tallest first: shelves waste less height.
+    kept.sort((first, second) => second[1].height - first[1].height);
+    const positions: Array<{ x: number; y: number }> = [];
+    let shelfX = 0;
+    let shelfY = 0;
+    let shelfHeight = 0;
+    for (const [, glyph] of kept) {
+      if (shelfX + glyph.width + PADDING > size) {
+        shelfY += shelfHeight + PADDING;
+        shelfX = 0;
+        shelfHeight = 0;
+      }
+      if (shelfY + glyph.height + PADDING > size) return false;
+      positions.push({ x: shelfX, y: shelfY });
+      shelfX += glyph.width + PADDING;
+      shelfHeight = Math.max(shelfHeight, glyph.height);
+    }
+    const free = size - (shelfY + shelfHeight + PADDING);
+    if (free < Math.max(height + PADDING, size * REPACK_MIN_FREE)) return false;
+    const channels = this.channels;
+    const source = this._data;
+    const data = new Uint8Array(source.length);
+    kept.forEach(([key, glyph], index) => {
+      const { x, y } = positions[index]!;
+      const rowBytes = glyph.width * channels;
+      for (let row = 0; row < glyph.height; row++) {
+        const from = ((glyph.y + row) * size + glyph.x) * channels;
+        data.set(source.subarray(from, from + rowBytes), ((y + row) * size + x) * channels);
+      }
+      // Moved in place: whoever holds the glyph reads where it is now.
+      glyph.x = x;
+      glyph.y = y;
+      glyphs.set(key, glyph);
+    });
+    this.glyphs = glyphs;
+    this._data = data;
+    this.shelfX = shelfX;
+    this.shelfY = shelfY;
+    this.shelfHeight = shelfHeight;
+    this._generation++;
+    this.uploads = [];
+    this.fullUpload = true;
+    return true;
   }
 
   /** Doubles width and height; existing glyph positions stay valid. */

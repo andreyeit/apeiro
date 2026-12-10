@@ -1,4 +1,11 @@
-import { Scene, type ConnectorElement } from '@apeiro/core';
+import {
+  fontVariant,
+  Scene,
+  type ConnectorElement,
+  type FontVariant,
+  type TextBlock,
+  type TextRun,
+} from '@apeiro/core';
 import { describe, expect, test } from 'vitest';
 import { ColorTheme } from '../color-theme';
 import { GlyphAtlas } from '../text/glyph-atlas';
@@ -161,6 +168,44 @@ describe('text', () => {
     expect(atlas.insert('huge', raster(64), 32)).toMatchObject({ width: 0, height: 0 });
     expect(atlas.takeUploads().full).toBe(true);
   });
+
+  test('a full atlas keeps the glyphs drawn now, copied, and drops the others', () => {
+    // 32 texels: two 10 px glyphs per shelf, two shelves.
+    const atlas = new GlyphAtlas({ channels: 1, initialSize: 32, maxSize: 32 });
+    const raster = (fill: number) => ({
+      data: new Uint8Array(100).fill(fill),
+      width: 10,
+      height: 10,
+      left: 0,
+      top: 0,
+    });
+    const at = (x: number, y: number) => atlas.data[y * atlas.size + x];
+    for (const [index, key] of ['a', 'b', 'c', 'd'].entries())
+      atlas.insert(key, raster(index + 1), 32);
+    const b = atlas.peek('b')!;
+    const d = atlas.peek('d')!;
+    let drawn = new Set([b.y * 32 + b.x, d.y * 32 + d.x]);
+    atlas.retain = () => drawn;
+    const generation = atlas.generation;
+    atlas.takeUploads();
+    const e = atlas.insert('e', raster(5), 32);
+    expect(atlas.generation).toBeGreaterThan(generation);
+    expect(atlas.resets).toBe(0);
+    expect([atlas.peek('a'), atlas.peek('c')]).toEqual([undefined, undefined]);
+    // The kept glyphs moved with their pixels: no rasterizing again.
+    expect(atlas.peek('b')).toBe(b);
+    expect([at(b.x, b.y), at(b.x + 9, b.y + 9), at(d.x, d.y), at(e.x, e.y)]).toEqual([2, 2, 4, 5]);
+    expect(atlas.takeUploads().full).toBe(true);
+    // When the drawn glyphs fill it anyway, it starts over.
+    atlas.insert('f', raster(6), 32);
+    drawn = new Set(
+      ['b', 'd', 'e', 'f'].map((key) => atlas.peek(key)!.y * 32 + atlas.peek(key)!.x),
+    );
+    atlas.insert('g', raster(7), 32);
+    expect(atlas.resets).toBe(1);
+    expect(atlas.peek('b')).toBeUndefined();
+    expect(atlas.peek('g')).toMatchObject({ x: 0, y: 0 });
+  });
 });
 
 describe('TextLayer bitmap glyphs', () => {
@@ -227,5 +272,123 @@ describe('TextLayer bitmap glyphs', () => {
     // Zooming: distance fields again until it settles.
     layer.update(scene, view, 1.1, 2, () => 0);
     expect(modes()).toEqual([0, 0]);
+  });
+});
+
+/** A text layer with fake rasterizers that records which bitmap glyphs it rasterized. */
+function recordingTextLayer(
+  sdfAtlas = new GlyphAtlas({ channels: 1, initialSize: 256 }),
+  budgetUnits = 1_000_000,
+) {
+  const raster = (width: number) => ({
+    data: new Uint8Array(width * 8),
+    width,
+    height: 8,
+    left: -1,
+    top: 7,
+  });
+  const bitmaps: Array<{ cluster: string; variant: FontVariant; size: number }> = [];
+  const layer = new TextLayer(
+    sdfAtlas,
+    new GlyphAtlas({ channels: 4, initialSize: 256 }),
+    { advance: () => 0.55, ascent: 0.8, descent: 0.2 },
+    {
+      sdf: () => raster(6),
+      color: () => raster(6),
+      bitmap: (cluster, variant, size) => {
+        bitmaps.push({ cluster, variant, size });
+        return raster(5);
+      },
+    },
+    { budgetMs: 1000, budgetUnits },
+  );
+  const modes = () => {
+    const floats = new Float32Array(layer.data);
+    return Array.from({ length: layer.count }, (_, quad) => floats[quad * 14 + 12]);
+  };
+  return { layer, bitmaps, modes, sdfAtlas };
+}
+
+const textOf = (runs: TextRun[], fontSize = 16): TextBlock => ({
+  runs,
+  fontSize,
+  align: 'left',
+  verticalAlign: 'top',
+  color: 0x000000ff,
+});
+
+const label = (id: string, y: number, runs: TextRun[]) =>
+  rectangle(id, 0, { y, width: 200, height: 60, text: textOf(runs) });
+
+describe('TextLayer bitmap glyphs over time', () => {
+  const view = { minX: -100, minY: -100, maxX: 400, maxY: 400 };
+
+  test('text changing size is drawn from distance fields: bitmaps only for the size it settles at', () => {
+    const scene = new Scene();
+    scene.add(label('resized', 0, [{ text: 'ab' }]));
+    const { layer, bitmaps, modes } = recordingTextLayer();
+    scene.subscribe((changes) => layer.applyChanges(changes));
+    for (let frame = 0; frame < 4; frame++) layer.update(scene, view, 1, 2, () => 0);
+    expect(modes()).toEqual([3, 3]);
+    bitmaps.length = 0;
+    // A resize: a new font size every frame.
+    for (let size = 17; size <= 30; size++) {
+      scene.update('resized', { text: textOf([{ text: 'ab' }], size) });
+      layer.update(scene, view, 1, 2, () => 0);
+      expect(modes()).toEqual([0, 0]);
+    }
+    expect(bitmaps).toEqual([]);
+    layer.update(scene, view, 1, 2, () => 0);
+    expect(modes()).toEqual([0, 0]);
+    expect(layer.needsMoreFrames).toBe(true);
+    for (let frame = 0; frame < 10; frame++) layer.update(scene, view, 1, 2, () => 0);
+    expect(modes()).toEqual([3, 3]);
+    expect(bitmaps.map((bitmap) => bitmap.size)).toEqual([60, 60]);
+    expect(layer.needsMoreFrames).toBe(false);
+  });
+
+  test('a full atlas keeps the text on screen instead of starting over', () => {
+    // Room for about fifteen glyphs, every zoom level adds its own bitmaps, and a frame may
+    // rasterize just the four glyphs of a new level.
+    const { layer, bitmaps, modes, sdfAtlas } = recordingTextLayer(
+      new GlyphAtlas({ channels: 1, initialSize: 32, maxSize: 32 }),
+      4,
+    );
+    const scene = new Scene();
+    scene.add(label('label', 0, [{ text: 'ab' }]));
+    scene.add(label('neighbour', 100, [{ text: 'cd' }]));
+    // The first frames lay the text out and rasterize it over the budget of several.
+    for (let frame = 0; frame < 6; frame++) layer.update(scene, view, 1, 2, () => 0);
+    for (let level = 1; level <= 12; level++) {
+      const zoom = 1 + level * 0.1;
+      bitmaps.length = 0;
+      for (let frame = 0; frame < 4; frame++) {
+        layer.update(scene, view, zoom, 2, () => 0);
+        // No frame loses glyphs it drew before.
+        expect(layer.count).toBe(4);
+      }
+      expect(modes()).toEqual([3, 3, 3, 3]);
+      expect(layer.needsMoreFrames).toBe(false);
+      // Each level rasterizes its glyphs once: what is drawn is never rasterized again.
+      expect(bitmaps).toHaveLength(4);
+    }
+    expect(sdfAtlas.generation).toBeGreaterThan(0);
+    expect(sdfAtlas.resets).toBe(0);
+  });
+
+  test('a face that loaded drops the glyphs of the text in it, not those of other text', () => {
+    const scene = new Scene();
+    scene.add(label('regular', 0, [{ text: 'ab' }]));
+    scene.add(label('bold', 100, [{ text: 'cd', bold: true }]));
+    const { layer, bitmaps, modes, sdfAtlas } = recordingTextLayer();
+    for (let frame = 0; frame < 4; frame++) layer.update(scene, view, 1, 2, () => 0);
+    expect(modes()).toEqual([3, 3, 3, 3]);
+    const generation = sdfAtlas.generation;
+    bitmaps.length = 0;
+    layer.forgetVariants(new Set([fontVariant(true)]));
+    layer.update(scene, view, 1, 2, () => 0);
+    expect(modes()).toEqual([3, 3, 3, 3]);
+    expect(bitmaps.map((bitmap) => bitmap.cluster)).toEqual(['c', 'd']);
+    expect(sdfAtlas.generation).toBe(generation);
   });
 });

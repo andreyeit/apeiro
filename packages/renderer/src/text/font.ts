@@ -1,5 +1,11 @@
 import TinySDF from '@mapbox/tiny-sdf';
-import { FONT_FAMILIES, variantFamily, type FontMeasurer, type FontVariant } from '@apeiro/core';
+import {
+  FONT_FAMILIES,
+  fontVariant,
+  variantFamily,
+  type FontMeasurer,
+  type FontVariant,
+} from '@apeiro/core';
 import type { RasterGlyph } from './glyph-atlas';
 
 /** CSS family of a variant (the default one for an unknown index). */
@@ -41,9 +47,38 @@ export function loadFace(variant: FontVariant): Promise<FontFace[]> {
 
 const webFonts = new Set(FONT_FAMILIES.map((family) => family.webFont));
 
-/** Whether a loaded face is one of the board's fonts (browsers differ in quoting the family). */
-export const isBoardFace = (face: FontFace): boolean =>
-  webFonts.has(face.family.replace(/^["']|["']$/g, ''));
+/** Family name of a face: browsers differ in quoting it. */
+const faceFamily = (face: FontFace) => face.family.replace(/^["']|["']$/g, '');
+
+/** Whether a loaded face is one of the board's fonts. */
+export const isBoardFace = (face: FontFace): boolean => webFonts.has(faceFamily(face));
+
+/** Numeric `font-weight` of a face: one weight, or the range of a variable font. */
+function weightRange(weight: string): [number, number] {
+  const values = weight
+    .trim()
+    .split(/\s+/)
+    .map((value) => (value === 'bold' ? 700 : value === 'normal' ? 400 : Number(value)));
+  const [first, last = first] = values;
+  return first !== undefined && Number.isFinite(first) && Number.isFinite(last)
+    ? [first, last!]
+    : [400, 700]; // unreadable: as if it drew both
+}
+
+/**
+ * The variants a face of the board's fonts draws: its family and style, regular and/or bold
+ * as its weight covers 400 and 700. Empty for any other face.
+ */
+export function faceVariants(face: FontFace): FontVariant[] {
+  const family = FONT_FAMILIES.findIndex((candidate) => candidate.webFont === faceFamily(face));
+  if (family < 0) return [];
+  const italic = face.style !== 'normal';
+  const [lightest, boldest] = weightRange(face.weight);
+  const variants: FontVariant[] = [];
+  if (lightest <= 400 && boldest >= 400) variants.push(fontVariant(false, italic, family));
+  if (lightest <= 700 && boldest >= 700) variants.push(fontVariant(true, italic, family));
+  return variants;
+}
 
 type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 

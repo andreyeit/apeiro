@@ -31,6 +31,7 @@ import {
   createColorRasterizer,
   createSdfRasterizer,
   faceLoaded,
+  faceVariants,
   isBoardFace,
   loadFace,
   pageFonts,
@@ -160,8 +161,8 @@ export class BoardRenderer {
   private sourceReferences = new Map<string, number>();
   /** Connectors added/changed since the last frame. */
   private pendingLines = new Set<string>();
-  /** A face of the board's fonts finished loading since the last frame. */
-  private fontsChanged = false;
+  /** Variants whose face (of the board's fonts) finished loading since the last frame. */
+  private loadedVariants = new Set<FontVariant>();
   private fontsChange = new Set<() => void>();
   /** Faces asked for (`requestFaces`): those the text on the board has used. */
   private requestedVariants = new Set<FontVariant>();
@@ -227,7 +228,8 @@ export class BoardRenderer {
       if (isMedia(element)) this.trackMedia(element.id, element.media.source);
     // Web fonts load asynchronously: glyphs and metrics cached before that belong to the
     // fallback. Each face loads separately and other fonts on the page fire the same
-    // event, so glyphs are only dropped when one of the board's faces became available.
+    // event, so glyphs are only dropped when one of the board's faces became available,
+    // and only those of the text in that face.
     const fontSet = pageFonts();
     if (fontSet) {
       const onLoaded = (event: Event) =>
@@ -267,7 +269,7 @@ export class BoardRenderer {
   }
 
   /**
-   * Calls `callback` when faces of the board's fonts finished loading (`refreshFonts`):
+   * Calls `callback` when faces of the board's fonts finished loading (and on `refreshFonts`):
    * text measured before was measured with the fallback. Returns the unsubscribe function.
    */
   onFontsChange(callback: () => void): () => void {
@@ -378,10 +380,12 @@ export class BoardRenderer {
     if (!this.gpu.ready) return;
     const startTime = performance.now();
 
-    if (this.fontsChanged) {
-      this.fontsChanged = false;
-      // Glyphs and metrics cached so far belong to the fallback font.
-      this.refreshFonts();
+    if (this.loadedVariants.size > 0) {
+      const variants = this.loadedVariants;
+      this.loadedVariants = new Set();
+      // Glyphs and layouts of text in these faces were made with the fallback font.
+      this.textLayer.forgetVariants(variants);
+      for (const callback of this.fontsChange) callback();
     }
     if (this.needsRebuild) {
       this.store.rebuild(this.scene.sortedByZ());
@@ -535,19 +539,19 @@ export class BoardRenderer {
 
   /**
    * Fonts finished loading. Faces finish one by one, and the event fires for every font on
-   * the page: the reset happens once, in the next frame, if one of the board's arrived.
+   * the page: text in the board's faces that arrived is drawn again in the next frame.
    */
   private onFacesLoaded(faces: readonly FontFace[]): void {
     let arrived = false;
     for (const face of faces) {
       if (face.status !== 'loaded' || !isBoardFace(face) || this.loadedFaces.has(face)) continue;
       this.loadedFaces.add(face);
+      for (const variant of faceVariants(face)) this.loadedVariants.add(variant);
       arrived = true;
     }
     if (!arrived) return;
     // Measured from now on in the faces that arrived; glyphs and layouts in the next frame.
     this.measurer.clear();
-    this.fontsChanged = true;
     this.requestRender();
   }
 

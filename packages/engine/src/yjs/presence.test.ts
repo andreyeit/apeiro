@@ -60,7 +60,7 @@ async function participant(name: string) {
     awareness.destroy();
     document.destroy();
   });
-  return { ...mounted, awareness, clientId: document.clientID };
+  return { ...mounted, awareness, document, clientId: document.clientID };
 }
 type Participant = Awaited<ReturnType<typeof participant>>;
 
@@ -88,6 +88,20 @@ function connect(first: Participant, second: Participant) {
       encodeAwarenessUpdate(sender.awareness, [sender.clientId]),
       sender,
     );
+  }
+}
+
+/** Relays document updates between two participants, at once. */
+function shareDocument(first: Participant, second: Participant) {
+  for (const [sender, receiver] of [
+    [first, second],
+    [second, first],
+  ] as const) {
+    const relay = (update: Uint8Array, origin: unknown) => {
+      if (origin !== receiver) Y.applyUpdate(receiver.document, update, sender);
+    };
+    sender.document.on('update', relay);
+    cleanups.push(() => sender.document.off('update', relay));
   }
 }
 
@@ -208,6 +222,43 @@ describe('presence', () => {
     expect(halfway.x).toBeLessThan(80);
     vi.advanceTimersByTime(200);
     expect(translations.at(-1)).toEqual({ x: 100, y: 0 });
+  });
+
+  test('the cursor of a participant dragging an element stays on it as its moves arrive', async () => {
+    const { alice, bob } = await pair();
+    shareDocument(alice, bob);
+    alice.board.elements.add([rectangle('a')]); // selected
+    vi.advanceTimersByTime(100);
+    const drawnCursor = () => {
+      bob.board.overlay!.request();
+      vi.advanceTimersByTime(16);
+      return translations.at(-1);
+    };
+    alice.pointerMove(50, 50);
+    vi.advanceTimersByTime(200);
+    alice.pointerDown(50, 50);
+    alice.pointerMove(60, 50);
+    expect(bob.board.scene.bounds(['a'])?.minX).toBe(10);
+    // Taken onto the element, the cursor catches up with it instead of jumping there.
+    const taken = drawnCursor()!;
+    expect(taken.x).toBeGreaterThan(50);
+    expect(taken.x).toBeLessThan(60);
+    vi.advanceTimersByTime(200);
+    expect(drawnCursor()).toEqual({ x: 60, y: 50 });
+    // The move arrives at once, the pointer's message only up to 33 ms later: the cursor
+    // is drawn on the element meanwhile, not behind it.
+    alice.pointerMove(140, 50); // goes out at once
+    alice.pointerMove(150, 50); // waits its turn
+    expect(bob.board.scene.bounds(['a'])?.minX).toBe(100);
+    expect(bob.board.presence.cursorOf(alice.clientId)).toEqual({ x: 140, y: 50 });
+    expect(drawnCursor()).toEqual({ x: 150, y: 50 });
+    // Let go: the cursor goes on from there, as usual.
+    alice.pointerUp(150, 50);
+    alice.pointerMove(170, 50);
+    vi.advanceTimersByTime(40);
+    expect(drawnCursor()!.x).toBeLessThan(170);
+    vi.advanceTimersByTime(200);
+    expect(drawnCursor()).toEqual({ x: 170, y: 50 });
   });
 
   test('a selection of a thousand elements fits in a 64 KB presence message', () => {

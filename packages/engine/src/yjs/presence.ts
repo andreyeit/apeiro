@@ -26,6 +26,13 @@ interface PresenceField {
    * selected together): the earliest claim owns an element, then the lowest client id.
    */
   claims: number[];
+  /**
+   * While the selection is dragged or resized: where the pointer is on it, as a share of its
+   * bounds (0..1 inside). The others draw the cursor there on their copy of the elements, so
+   * it stays on them as their moves arrive (sooner and more often than this message). Null
+   * otherwise; older versions leave it out.
+   */
+  anchor?: Vec2 | null;
 }
 
 /**
@@ -39,6 +46,12 @@ const PUBLISH_INTERVAL_MS = 33;
  */
 const GLIDE_MIN_MS = 8;
 const GLIDE_MAX_MS = 120;
+/**
+ * A cursor taken onto the selection its participant drags catches up with its point there in
+ * this time, moving along with the selection meanwhile: it was gliding behind, and the
+ * elements' moves may come later than the pointer's (a server that stores them first).
+ */
+const CATCH_UP_MS = 120;
 const DEFAULT_COLOR = '#2563eb';
 
 /** World coordinates to 1/100 of a unit (a third of a pixel at the highest zoom): shorter messages. */
@@ -73,6 +86,22 @@ interface Glide {
   duration: number;
 }
 
+/** Share of `box` at which `point` lies; null for a box without width or height. */
+function anchorIn(box: Box, point: Vec2): Vec2 | null {
+  const width = box.maxX - box.minX;
+  const height = box.maxY - box.minY;
+  if (!(width > 0 && height > 0)) return null;
+  // A millionth of the box: exact enough for any zoom, short in the message.
+  const share = (value: number) => Math.round(value * 1e6) / 1e6;
+  return { x: share((point.x - box.minX) / width), y: share((point.y - box.minY) / height) };
+}
+
+const sameBox = (first: Box, second: Box) =>
+  first.minX === second.minX &&
+  first.minY === second.minY &&
+  first.maxX === second.maxX &&
+  first.maxY === second.maxY;
+
 function glidePosition(glide: Glide, now: number): Vec2 {
   const progress = glide.duration > 0 ? Math.min(1, (now - glide.start) / glide.duration) : 1;
   return {
@@ -101,6 +130,14 @@ export function bindPresence(
   let visible = show;
   const cursor = presenceCursor();
   const glides = new Map<number, Glide>();
+  /** Participants dragging or resizing their selection: their pointer's share of its bounds. */
+  const anchors = new Map<number, Vec2>();
+  /** Where a cursor was drawn on its participant's selection: it glides on from there. */
+  const onSelection = new Map<number, Vec2>();
+  /** A cursor just taken onto the selection: how far from its point there it was, and when. */
+  const catchUps = new Map<number, { offset: Vec2; start: number }>();
+  /** Bounds of this user's selection when the gesture started: a change means it is transformed. */
+  let gestureBounds: Box | null = null;
   let clock = 0;
   let selectionClaims = new Map<string, number>();
   let updating = false;
@@ -123,6 +160,8 @@ export function bindPresence(
     selectionClaims = claims;
     const pointer = cursorHidden ? null : board.pointer;
     const bounds = board.isMounted && board.camera.width > 0 ? board.camera.bounds() : null;
+    const selected = selectionBounds();
+    const transformed = gestureBounds && selected && !sameBox(gestureBounds, selected);
     const field: PresenceField = {
       user,
       cursor: pointer && { x: round(pointer.x), y: round(pointer.y) },
@@ -134,6 +173,7 @@ export function bindPresence(
       },
       selection,
       claims: selection.map((id) => claims.get(id)!),
+      anchor: pointer && transformed ? anchorIn(selected, pointer) : null,
     };
     const serialized = JSON.stringify(field);
     if (
@@ -144,6 +184,15 @@ export function bindPresence(
     published = { field, serialized };
     publishedAt = performance.now();
     awareness.setLocalStateField(fieldName, field);
+  };
+  const selectionBounds = () => {
+    const ids = board.selection.ids;
+    return ids.length > 0 ? board.scene.bounds(ids) : null;
+  };
+  /** A gesture starts or ends, or the selection changes during one (e.g. the pressed element). */
+  const onGesture = () => {
+    gestureBounds = board.isInteracting ? selectionBounds() : null;
+    publish();
   };
   /** The pointer and the view: at most every `PUBLISH_INTERVAL_MS`, the latest state last. */
   const publishSoon = () => {
@@ -171,6 +220,7 @@ export function bindPresence(
         online = active;
         if (restored) publish();
         peers = [];
+        anchors.clear();
         const owners = new Map<string, { clientId: number; order: number }>();
         for (const [clientId, state] of awareness.getStates()) {
           const value = state[fieldName] as Partial<Record<keyof PresenceField, unknown>>;
@@ -202,6 +252,8 @@ export function bindPresence(
             }
           });
           if (clientId === awareness.clientID) continue;
+          const anchor = readPoint(value.anchor);
+          if (anchor) anchors.set(clientId, anchor);
           peers.push({
             clientId,
             user: {
@@ -229,27 +281,52 @@ export function bindPresence(
     for (const listener of listeners) listener();
   };
 
-  /** Starts each moved cursor on its way to its new point; a cursor that appears is put there. */
+  /**
+   * Starts each moved cursor on its way to its new point; a cursor that appears is put there,
+   * and one let go of its participant's selection leaves from where it was drawn on it.
+   */
   const glideCursors = () => {
     const now = performance.now();
     const present = new Set<number>();
     for (const peer of peers) {
       const target = peer.cursor;
       if (!target) continue;
-      present.add(peer.clientId);
-      const glide = glides.get(peer.clientId);
+      const clientId = peer.clientId;
+      present.add(clientId);
+      const glide = glides.get(clientId);
+      const released = onSelection.has(clientId) && !anchors.has(clientId);
       if (!glide) {
-        glides.set(peer.clientId, { from: target, to: target, start: now, duration: 0 });
-      } else if (glide.to.x !== target.x || glide.to.y !== target.y) {
-        glides.set(peer.clientId, {
-          from: glidePosition(glide, now),
+        glides.set(clientId, { from: target, to: target, start: now, duration: 0 });
+      } else if (glide.to.x !== target.x || glide.to.y !== target.y || released) {
+        glides.set(clientId, {
+          from: onSelection.get(clientId) ?? glidePosition(glide, now),
           to: target,
           start: now,
           duration: clamp(now - glide.start, GLIDE_MIN_MS, GLIDE_MAX_MS),
         });
       }
+      if (!anchors.has(clientId)) {
+        onSelection.delete(clientId);
+        catchUps.delete(clientId);
+      }
     }
     for (const clientId of glides.keys()) if (!present.has(clientId)) glides.delete(clientId);
+    for (const clientId of onSelection.keys()) {
+      if (present.has(clientId)) continue;
+      onSelection.delete(clientId);
+      catchUps.delete(clientId);
+    }
+  };
+
+  /** Where a participant dragging or resizing their selection points on it, as drawn here. */
+  const anchoredCursor = (peer: PeerState): Vec2 | null => {
+    const anchor = anchors.get(peer.clientId);
+    const box = anchor && peer.selection.length > 0 ? board.scene.bounds(peer.selection) : null;
+    if (!anchor || !box) return null;
+    return {
+      x: box.minX + anchor.x * (box.maxX - box.minX),
+      y: box.minY + anchor.y * (box.maxY - box.minY),
+    };
   };
 
   const draw: OverlayLayer = (context, zoom) => {
@@ -261,8 +338,30 @@ export function bindPresence(
       board.overlay?.drawTintedSelection(new Set(peer.selection), color);
       const glide = glides.get(peer.clientId);
       if (!glide) continue;
-      if (now < glide.start + glide.duration) moving = true;
-      const { x, y } = glidePosition(glide, now);
+      // On the elements it drags: they are drawn again as their moves arrive, and it with them.
+      const anchored = anchoredCursor(peer);
+      let point: Vec2;
+      if (anchored) {
+        // Just taken onto it: from where it was drawn, catching up as the selection moves.
+        if (!onSelection.has(peer.clientId)) {
+          const from = glidePosition(glide, now);
+          const offset = { x: from.x - anchored.x, y: from.y - anchored.y };
+          catchUps.set(peer.clientId, { offset, start: now });
+        }
+        const catchUp = catchUps.get(peer.clientId);
+        const left = catchUp ? 1 - Math.min(1, (now - catchUp.start) / CATCH_UP_MS) : 0;
+        if (left > 0) moving = true;
+        else catchUps.delete(peer.clientId);
+        point = {
+          x: anchored.x + (catchUp?.offset.x ?? 0) * left,
+          y: anchored.y + (catchUp?.offset.y ?? 0) * left,
+        };
+        onSelection.set(peer.clientId, point);
+      } else {
+        if (now < glide.start + glide.duration) moving = true;
+        point = glidePosition(glide, now);
+      }
+      const { x, y } = point;
       context.save();
       context.translate(x, y);
       context.scale(1 / zoom, 1 / zoom);
@@ -281,7 +380,8 @@ export function bindPresence(
   const disposers = [
     board.on('pointer', () => (board.pointer ? publishSoon() : publish())),
     board.on('camera', publishSoon),
-    board.on('selection', publish),
+    board.on('selection', () => (board.isInteracting ? onGesture() : publish())),
+    board.on('gesture', onGesture),
     board.on('presence', () => {
       if (board.presence.cursorHidden === cursorHidden) return;
       cursorHidden = board.presence.cursorHidden;

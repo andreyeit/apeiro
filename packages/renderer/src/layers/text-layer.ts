@@ -10,6 +10,7 @@ import {
   laidOutBlock,
   layoutText,
   textArea,
+  textVariants,
   type BoardElement,
   type Box,
   type FontMeasurer,
@@ -70,6 +71,12 @@ export const MODE_BITMAP = 3;
 const SUBPIXEL_STEPS = 4;
 /** Frames the zoom must stay the same before text is drawn from exact-size bitmaps. */
 const SETTLE_FRAMES = 3;
+/**
+ * Frames a text's font size must stay the same before it is drawn from exact-size bitmaps.
+ * While it changes (a resize, auto-fit while typing) every size would be rasterized and kept
+ * in the atlas. Longer than for the zoom: a resize by someone else arrives in network steps.
+ */
+const RESIZE_SETTLE_FRAMES = 8;
 
 /** Raster sizes. A glyph is drawn from the smallest tier that is at most ~1.5x magnified. */
 export const SDF_TIERS = [32, 64, 128, 256, 512] as const;
@@ -230,6 +237,11 @@ export class TextLayer {
    * tier (rounded corners, smudged strokes) until they are rasterized.
    */
   private prefetch = new Map<string, PrefetchGlyph>();
+  /** Glyphs written since the last full build, per atlas: kept when a full atlas repacks. */
+  private emitted = new Map<GlyphAtlas, Set<AtlasGlyph>>();
+  /** Frame in which an element's font size last changed: distance fields until it settles. */
+  private resized = new Map<string, number>();
+  private frame = 0;
   private considered = new Map<string, Range>();
   private hidden = new Set<string>();
   private changed = new DirtyRanges();
@@ -263,6 +275,10 @@ export class TextLayer {
       layoutCacheSize: options.layoutCacheSize ?? 20_000,
       crisp: options.crisp ?? true,
     };
+    for (const atlas of [sdfAtlas, colorAtlas]) {
+      this.emitted.set(atlas, new Set());
+      atlas.retain = () => this.drawnGlyphs(atlas);
+    }
   }
 
   get count(): number {
@@ -273,7 +289,7 @@ export class TextLayer {
   }
   /** True while glyphs or layouts are still being produced over several frames. */
   get needsMoreFrames(): boolean {
-    return this.incomplete || this.prefetch.size > 0 || this.awaitingCrisp;
+    return this.incomplete || this.prefetch.size > 0 || this.awaitingCrisp || this.resized.size > 0;
   }
 
   /** The zoom stopped, but the text is not drawn from exact-size bitmaps yet. */
@@ -311,6 +327,27 @@ export class TextLayer {
     this.dirty = true;
   }
 
+  /**
+   * Forgets the glyphs and layouts of text drawn in `variants`, e.g. when their face finished
+   * loading (they were made with the fallback). Text in other faces keeps its glyphs: it
+   * doesn't vanish while being rasterized again.
+   */
+  forgetVariants(variants: ReadonlySet<FontVariant>): void {
+    const usesAny = (block: TextBlock) => {
+      for (const variant of textVariants(block)) if (variants.has(variant)) return true;
+      return false;
+    };
+    const inVariants = (key: string) => variants.has(keyVariant(key));
+    this.sdfAtlas.drop(inVariants);
+    this.colorAtlas.drop(inVariants);
+    for (const block of this.layouts.keys()) if (usesAny(block)) this.layouts.delete(block);
+    for (const [id, block] of this.blocks) if (usesAny(block.text)) this.forgetBlock(id);
+    for (const [key, glyph] of this.prefetch) {
+      if (variants.has(glyph.variant)) this.prefetch.delete(key);
+    }
+    this.dirty = true;
+  }
+
   /** Cached layout of an element's text (computed synchronously if missing). */
   layoutOf(element: ShapeElement): TextLayout | undefined {
     if (!element.text) return undefined;
@@ -322,7 +359,10 @@ export class TextLayer {
    * and schedules a rebuild for anything else that affects visible text.
    */
   applyChanges(changes: SceneChanges): void {
-    for (const id of changes.removed) this.forgetBlock(id);
+    for (const id of changes.removed) {
+      this.forgetBlock(id);
+      this.resized.delete(id);
+    }
     if (this.maxTextSize >= 0) {
       for (const element of changes.added) this.noteTextSize(element);
       for (const element of changes.updated) this.noteTextSize(element);
@@ -351,7 +391,8 @@ export class TextLayer {
         continue;
       }
       // Bitmap glyphs can't turn: a rotation (or back to none) needs the other kind.
-      const crispNow = this.builtCrispScale !== null && element.rotation === 0;
+      const crispNow =
+        this.builtCrispScale !== null && element.rotation === 0 && !this.resized.has(element.id);
       if (!sameLayoutInputs(range, element) || range.crisp !== crispNow) {
         this.dirty = true;
         return;
@@ -374,6 +415,13 @@ export class TextLayer {
     this.lastScale = scale;
     const crispScale = this.options.crisp && this.steadyFrames >= SETTLE_FRAMES ? scale : null;
     if (crispScale !== this.builtCrispScale) this.dirty = true;
+    // Text whose size stopped changing: from exact-size bitmaps now.
+    this.frame++;
+    for (const [id, frame] of this.resized) {
+      if (this.frame - frame <= RESIZE_SETTLE_FRAMES) continue;
+      this.resized.delete(id);
+      this.dirty = true;
+    }
     const zoomChanged = zoom > this.builtZoom * 1.25 || zoom < this.builtZoom / 1.25;
     const sameView =
       !zoomChanged &&
@@ -430,8 +478,33 @@ export class TextLayer {
     return `${sdfAtlas.generation}:${sdfAtlas.size}:${colorAtlas.generation}:${colorAtlas.size}`;
   }
 
+  /** Changes when an atlas was cleared (not when it grew or kept the drawn glyphs). */
   private resets(): string {
-    return `${this.sdfAtlas.generation}:${this.colorAtlas.generation}`;
+    return `${this.sdfAtlas.resets}:${this.colorAtlas.resets}`;
+  }
+
+  /**
+   * Atlas positions (`y * size + x`) of the glyphs drawn now: written since the last full
+   * build, or in cached blocks that are still valid (copied into builds without lookups).
+   */
+  private drawnGlyphs(atlas: GlyphAtlas): Set<number> {
+    const size = atlas.size;
+    const drawn = new Set<number>();
+    for (const glyph of this.emitted.get(atlas)!) drawn.add(glyph.y * size + glyph.x);
+    const generations = this.generations();
+    const color = atlas === this.colorAtlas;
+    for (const block of this.blocks.values()) {
+      const quads = block.quads;
+      if (!quads || block.greek || block.generations !== generations) continue;
+      for (let offset = 0; offset < quads.length; offset += FLOATS) {
+        const mode = quads[offset + 12];
+        if (mode === MODE_SOLID || (mode === MODE_COLOR) !== color) continue;
+        drawn.add(
+          Math.round(quads[offset + 9]! * size) * size + Math.round(quads[offset + 8]! * size),
+        );
+      }
+    }
+    return drawn;
   }
 
   private build(
@@ -450,12 +523,12 @@ export class TextLayer {
     this.incomplete = false;
     this.full = false;
     this.pending = [];
-    const generations = this.generations();
+    for (const glyphs of this.emitted.values()) glyphs.clear();
 
     // Zoomed out so far that even the largest text on the board is invisible: nothing to visit.
     if (this.maxTextSize * zoom >= this.options.minGreekPx) {
       for (const element of scene.queryBox(covered)) {
-        this.place(element, zoom, zoom * pixelRatio, tierCap, crispScale, generations, slotOf);
+        this.place(element, zoom, zoom * pixelRatio, tierCap, crispScale, slotOf);
       }
     }
 
@@ -498,15 +571,7 @@ export class TextLayer {
       const element = scene.get(id);
       if (!element) continue;
       const start = this.quadCount;
-      this.place(
-        element,
-        zoom,
-        zoom * pixelRatio,
-        this.builtTierCap,
-        this.builtCrispScale,
-        generations,
-        slotOf,
-      );
+      this.place(element, zoom, zoom * pixelRatio, this.builtTierCap, this.builtCrispScale, slotOf);
       if (this.quadCount > start) this.changed.mark(start, this.quadCount);
     }
     if (this.generations() !== generations) {
@@ -525,7 +590,6 @@ export class TextLayer {
     tierCap: number,
     /** Device px per world unit to draw bitmap glyphs for, null for distance fields. */
     crispScale: number | null,
-    generations: string,
     slotOf: (id: string) => number | undefined,
   ): void {
     if (!isShape(element)) return;
@@ -533,6 +597,9 @@ export class TextLayer {
     if (!block || block.runs.length === 0 || this.hidden.has(element.id)) return;
     const { minGlyphPx, minGreekPx, maxQuads } = this.options;
     const start = this.quadCount;
+    // Atlas state the element's quads are written against: an atlas that grows or repacks
+    // while they are written makes them stale, and its block with them.
+    const generations = this.generations();
     const cached = this.blocks.get(element.id);
     const known = cached !== undefined && sameLayoutInputs(cached, element);
     // Cheap rejection before layout: autoFit only shrinks sizes, autoGrow up to its limit.
@@ -551,6 +618,9 @@ export class TextLayer {
       if (!layout) return this.defer(element.id); // out of budget: lay it out next frame
       maxFontSize = layout.maxFontSize;
     }
+    if (cached !== undefined && cached.maxFontSize !== maxFontSize) {
+      this.resized.set(element.id, this.frame);
+    }
     const screenSize = maxFontSize * zoom;
     if (screenSize < minGreekPx) {
       // Remember its size: next builds skip this text without looking up its layout.
@@ -563,8 +633,10 @@ export class TextLayer {
     if (slot === undefined) return;
     const depth = textDepth(slot);
     const greek = screenSize < minGlyphPx;
-    // Bitmap glyphs are drawn upright on the pixel grid: rotated text keeps distance fields.
-    const elementCrisp = !greek && element.rotation === 0 ? crispScale : null;
+    // Bitmap glyphs are drawn upright on the pixel grid: rotated text keeps distance fields,
+    // and so does text changing size (each size would be rasterized, see `RESIZE_SETTLE_FRAMES`).
+    const elementCrisp =
+      !greek && element.rotation === 0 && !this.resized.has(element.id) ? crispScale : null;
 
     if (
       known &&
@@ -754,6 +826,7 @@ export class TextLayer {
         color ? this.rasterizers.color : this.rasterizers.sdf,
       );
       if (!glyph || glyph.width === 0) continue;
+      this.emitted.get(atlas)!.add(glyph);
       const scale = laidOut.size / glyph.rasterSize;
       const texel = 1 / atlas.size;
       this.write(
@@ -831,6 +904,7 @@ export class TextLayer {
       this.spend(startTime, rasterUnits(size));
     }
     if (glyph.width === 0) return true; // nothing to draw (a space)
+    this.emitted.get(this.sdfAtlas)!.add(glyph);
     const texel = 1 / this.sdfAtlas.size;
     this.write(
       position.centerX,
@@ -1131,6 +1205,12 @@ function largestSize(block: TextBlock): number {
 /** Atlas key of a glyph rasterized at `size`. */
 const glyphKey = (size: number, variant: FontVariant, cluster: string) =>
   `${size}|${variant}|${cluster}`;
+
+/** The variant in an atlas key: second in both kinds (`glyphKey`, bitmap keys). */
+function keyVariant(key: string): FontVariant {
+  const start = key.indexOf('|') + 1;
+  return Number(key.slice(start, key.indexOf('|', start)));
+}
 
 /** Share of a frame's rasterization budget one glyph at `size` costs. */
 const rasterUnits = (size: number) => Math.max(1, (size * size) / 4096);
